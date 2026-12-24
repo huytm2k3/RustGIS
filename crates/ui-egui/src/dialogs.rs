@@ -80,6 +80,8 @@ pub struct Dialogs {
     #[cfg(not(target_arch = "wasm32"))]
     pub reload: Option<crate::reloaddata::Form>,
     pub open: Option<&'static str>,
+    /// The open dialog was asked for again: it comes to the front.
+    pub(crate) forward: bool,
     pub layer: String,
     /// The standalone table Add Field and Calculate Field act on, when opened from its view: the
     /// project it is in ([`Session::opened`]) and its id, which another project may give again;
@@ -267,6 +269,22 @@ impl Dialogs {
     pub(crate) fn replace_with(&mut self, mut next: Self) {
         next.opened = self.opened.wrapping_add(1);
         *self = next;
+    }
+
+    /// Add Field or Calculate Field asked for again where it is already open, on the same
+    /// standalone table (`table`) or layer: it comes to the front with what was typed (#5572).
+    /// `false` when it has to be opened.
+    pub(crate) fn asked_again(&mut self, which: &str, s: &Session, table: Option<u32>, layer: Option<u32>) -> bool {
+        let same_target = match (table, layer) {
+            (Some(id), _) => self.table == Some((s.opened, id)),
+            (None, Some(id)) => s.map().layer(id).is_some_and(|l| {
+                self.field_layer == Some((id, l.instance_id())) && self.field_map.as_ref().is_some_and(|owner| owner.holds(s))
+            }),
+            (None, None) => false,
+        };
+        let again = matches!(which, "addField" | "calculateField") && self.open == Some(which) && same_target;
+        self.forward |= again;
+        again
     }
 
     /// Opens Add Field, Calculate Field or Export Table (`which`) on standalone table `id`.
@@ -1296,7 +1314,7 @@ pub fn show(app: &mut RustGisApp, ctx: &egui::Context) {
             ui.label(egui::RichText::new(i).color(t.green));
         }
     };
-    window.show(ctx, |ui| {
+    let shown = window.show(ctx, |ui| {
         if compact {
             // Keep tall forms and rows with minimum widths reachable in compact dialogs.
             egui::ScrollArea::both().auto_shrink([false, true]).show(ui, contents);
@@ -1304,6 +1322,12 @@ pub fn show(app: &mut RustGisApp, ctx: &egui::Context) {
             contents(ui);
         }
     });
+    // Where the table's window is inside the app (the browser), picking rows in it would put it
+    // over Add Field and Calculate Field, which work on those rows: they stay in front (#5572).
+    let over_table = matches!(which, "addField" | "calculateField") && app.table.window.out && ctx.embed_viewports();
+    if let Some(shown) = shown.filter(|_| std::mem::take(&mut app.dialogs.forward) || over_table) {
+        ctx.move_to_top(shown.response.layer_id);
+    }
     if (!open || close) && app.dialogs.open == Some(which) {
         app.dialogs.open = None;
         // Its values read are dropped with the dialog.
