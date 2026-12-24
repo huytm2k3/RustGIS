@@ -641,7 +641,7 @@ layers it lists (unless filtered by its map), one of two layers of a name, a lay
 across columns and text styles of its own are noted; one QGIS hasn't sized yet is given room for a
 row a layer, and one of a map on another page shows its page's first map, noted. One on a page
 without a map is left out, noted. A map item's first grid shown becomes its frame's grid: in
-degrees a graticule, else a measured grid in its coordinate system, with its step, and its step up when
+degrees a graticule, else a measured grid in its coordinate system, with its step, and its step across when
 that differs (a step in millimetres or centimetres on the page as map units at the map's scale when the
 grid is in its map's coordinate system, else RustGIS's own), lines, ticks inside the map and their
 length, line colour and width, and its annotations' sides (following a map turned a quarter),

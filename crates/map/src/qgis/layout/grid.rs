@@ -210,27 +210,28 @@ fn read_grid(g: Node, map_crs: Option<&str>, extent: [f64; 4], per_mm: Option<f6
     // (A grid of no step either way in map units or on the page draws nothing, and isn't read;
     // one of a step one way only draws that way's lines, here at that step both ways.)
     let given = if ix > 0.0 { ix } else { iy };
-    // Millimetres of the grid's units a unit of its interval, when its interval converts.
+    // Map units per unit of its interval, as two factors: its page's millimetres or centimetres
+    // and the map's scale, or as it is. (Multiplied one at a time: their product rounds otherwise.)
     let scale = match (unit, page_mm, per_mm) {
-        (0, ..) => Some(1.0),
-        (_, Some(mm), Some(per_mm)) if same_system => Some(mm * per_mm),
+        (0, ..) => Some((1.0, 1.0)),
+        (_, Some(mm), Some(per_mm)) if same_system => Some((mm, per_mm)),
         _ => None,
     };
     let step = match scale {
-        Some(k) if given > 0.0 => {
-            // QGIS draws a page's from the map's lower left corner on the page, labelled with the
+        Some((mm, per_mm)) if given > 0.0 => {
+            // QGIS draws a page's grid from the map's lower left corner on the page, labelled with the
             // page's distance from there: RustGIS's lines are at round map coordinates.
             counts.paper += usize::from(unit != 0);
-            given * k
+            given * mm * per_mm
         }
         _ => {
             counts.fitted += 1;
             0.0
         }
     };
-    // Its step up (`intervalY`, between the lines that run across) when not the one across.
+    // Its step across (`intervalY`, between the lines that run across) when it differs from `intervalX`'s.
     let differ = ix > 0.0 && iy > 0.0 && (ix - iy).abs() > 1e-9 * ix.max(iy);
-    let step_y = scale.filter(|_| differ && step > 0.0).map(|k| iy * k);
+    let step_y = scale.filter(|_| differ && step > 0.0).map(|(mm, per_mm)| iy * mm * per_mm);
     // Lines one way only: drawn at one step both ways. (Two steps that don't convert are said as
     // a fitted step.)
     counts.steps += usize::from(unit != 3 && (ix <= 0.0 || iy <= 0.0));
@@ -258,13 +259,13 @@ fn read_grid(g: Node, map_crs: Option<&str>, extent: [f64; 4], per_mm: Option<f6
             // (A measured grid's step each way is widened by the longer side of its map.)
             GridKind::Measured => span.is_some_and(|e| (e[2] - e[0]).max(e[3] - e[1]) / step_y.map_or(step, |y| y.min(step)) > 100.0),
             GridKind::Graticule => {
-                let up = step_y.unwrap_or(step);
+                let across = step_y.unwrap_or(step);
                 let lines = |a: f64, b: f64, step: f64| (b / step.max(0.001)).floor() - (a / step.max(0.001)).floor() + 1.0;
                 // The latitudes have a budget of their own when their step is (#4019).
-                step.min(up) < 0.001
+                step.min(across) < 0.001
                     || span.is_some_and(|e| {
-                        let (longitudes, latitudes) = (lines(e[0], e[2], step), lines(e[1], e[3], up));
-                        longitudes > 200.0 || latitudes + if step_y.is_some() { 0.0 } else { longitudes } > 400.0
+                        let (longitudes, latitudes) = (lines(e[0], e[2], step), lines(e[1], e[3], across));
+                        longitudes > 200.0 || latitudes + (if step_y.is_some() { 0.0 } else { longitudes }) > 400.0
                     })
             }
         };

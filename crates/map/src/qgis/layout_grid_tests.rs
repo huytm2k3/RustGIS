@@ -179,6 +179,16 @@ fn a_step_on_the_page_converts_to_map_units() {
     assert_eq!(texts(&report), ["its print layouts' map grids' annotations' decimals, as many as the step needs (1)", paper]);
 }
 
+/// A page step of one interval both ways converts to the last bit as it did before two steps
+/// were kept: multiplied by the unit's millimetres, then by the map's scale.
+#[test]
+fn equal_page_steps_convert_to_the_same_bits() {
+    let mut report = Report::default();
+    let p = read(&project("EPSG:2056", &plain(r#"unit="2" intervalX="9" intervalY="9""#)), &mut report);
+    let per_mm: f64 = 1700.0 / 150.0;
+    assert_eq!(grid_of(&p).unwrap().step.to_bits(), (9.0 * 10.0 * per_mm).to_bits());
+}
+
 /// A grid of no step (a new grid's) draws nothing in QGIS: it isn't carried over, nothing said,
 /// and the next grid is the frame's.
 #[test]
