@@ -8529,8 +8529,11 @@ fn add_sql(s: &mut Session, p: &Value) -> CmdResult {
         )?;
         // A "may": DuckDB doesn't say what its KML reader left out, so this isn't a counted loss.
         if duckdb::reads_kml(sql) {
-            s.notify(
-                format!("{name}: ST_Read may give only a KML or KMZ file's name and description, without its ExtendedData fields"),
+            s.notify_text(
+                crate::notice_text::NoticeText::format(
+                    "{name}: ST_Read may give only a KML or KMZ file's name and description, without its ExtendedData fields",
+                    [("name", name.to_string().into())],
+                ),
                 false,
             );
         }

@@ -896,35 +896,103 @@ pub struct Preview {
     pub more: bool,
 }
 
+/// Advances past SQL whitespace, `--` line comments and `/* ... */` block comments (nested as in
+/// DuckDB).
+fn skip_sql_space_and_comments(mut rest: &str) -> &str {
+    loop {
+        rest = rest.trim_start();
+        if let Some(after) = rest.strip_prefix("--") {
+            rest = after.find('\n').and_then(|i| after.get(i + 1..)).unwrap_or("");
+        } else if let Some(mut after) = rest.strip_prefix("/*") {
+            let mut depth = 1usize;
+            while depth > 0 {
+                let open = after.find("/*");
+                let close = after.find("*/");
+                match (open, close) {
+                    (Some(o), Some(c)) if o < c => {
+                        depth += 1;
+                        after = after.get(o + 2..).unwrap_or("");
+                    }
+                    (_, Some(c)) => {
+                        depth -= 1;
+                        after = after.get(c + 2..).unwrap_or("");
+                    }
+                    _ => return "",
+                }
+            }
+            rest = after;
+        } else {
+            return rest;
+        }
+    }
+}
+
+/// Reads a SQL quoted literal or identifier (`quote` doubled inside) from the start of `rest`,
+/// returning its unescaped text and the remaining SQL, or `None` if unclosed.
+fn take_sql_quoted(rest: &str, quote: char) -> Option<(String, &str)> {
+    let mut after = rest.strip_prefix(quote)?;
+    let mut out = String::new();
+    while let Some(at) = after.find(quote) {
+        out.push_str(after.get(..at).unwrap_or_default());
+        after = after.get(at + quote.len_utf8()..).unwrap_or("");
+        if let Some(escaped) = after.strip_prefix(quote) {
+            out.push(quote);
+            after = escaped;
+        } else {
+            return Some((out, after));
+        }
+    }
+    None
+}
+
+fn is_kml_or_kmz_path(path: &str) -> bool {
+    // An address's query and fragment aren't its name; a local file's `?` and `#` are.
+    let path = if path.contains("://") { path.split(['?', '#']).next().unwrap_or(path) } else { path };
+    let lower = path.to_ascii_lowercase();
+    lower.ends_with(".kml") || lower.ends_with(".kmz")
+}
+
 /// Whether `sql` reads a KML or KMZ file with `ST_Read`, named as a text literal. The GDAL built
 /// into DuckDB's spatial extension may give only such a file's name and description, without
 /// saying that its ExtendedData fields were left out (#5517).
 pub fn reads_kml(sql: &str) -> bool {
-    let lower = sql.to_ascii_lowercase();
     let part_of_a_name = |c: char| c.is_alphanumeric() || c == '_';
-    lower.match_indices("st_read").any(|(at, name)| {
-        let (before, after) = lower.split_at(at);
-        if before.chars().next_back().is_some_and(part_of_a_name) {
-            return false;
-        }
-        let Some(literal) =
-            after.strip_prefix(name).and_then(|a| a.trim_start().strip_prefix('(')).and_then(|a| a.trim_start().strip_prefix('\''))
-        else {
+    let mut rest = sql;
+    loop {
+        rest = skip_sql_space_and_comments(rest);
+        let Some(first) = rest.chars().next() else {
             return false;
         };
-        // A doubled quote is one quote inside the literal, not its end.
-        let mut chars = literal.chars().peekable();
-        let mut path = String::new();
-        while let Some(c) = chars.next() {
-            if c == '\'' && chars.next_if_eq(&'\'').is_none() {
-                break;
-            }
-            path.push(c);
+        if first == '\'' {
+            let Some((_, next)) = take_sql_quoted(rest, '\'') else {
+                return false;
+            };
+            rest = next;
+            continue;
         }
-        // A web address may carry a query or fragment after the file's name.
-        let path = path.split(['?', '#']).next().unwrap_or_default();
-        path.ends_with(".kml") || path.ends_with(".kmz")
-    })
+        let is_st_read = if first == '"' {
+            let Some((ident, next)) = take_sql_quoted(rest, '"') else {
+                return false;
+            };
+            rest = next;
+            ident.eq_ignore_ascii_case("st_read")
+        } else if part_of_a_name(first) {
+            let end = rest.find(|c: char| !part_of_a_name(c)).unwrap_or(rest.len());
+            let word = rest.get(..end).unwrap_or("");
+            rest = rest.get(end..).unwrap_or("");
+            word.eq_ignore_ascii_case("st_read")
+        } else {
+            rest = rest.get(first.len_utf8()..).unwrap_or("");
+            false
+        };
+        if is_st_read
+            && let Some(after_open) = skip_sql_space_and_comments(rest).strip_prefix('(')
+            && let Some((path, _)) = take_sql_quoted(skip_sql_space_and_comments(after_open), '\'')
+            && is_kml_or_kmz_path(&path)
+        {
+            return true;
+        }
+    }
 }
 
 /// Checks a query before it runs: one statement, not empty, not too long.
@@ -1383,7 +1451,11 @@ mod tests {
         for sql in [
             "SELECT * FROM ST_Read('big.kml')",
             "select * from st_read ( 'C:/data/It''s here.KMZ', layer='a')",
-            "SELECT * FROM ST_Read('https://example.org/a.kml?v=2')",
+            "SELECT * FROM ST_Read('survey#1.kml')",
+            "SELECT * FROM ST_Read('/vsizip/survey#1.kmz/doc.kml')",
+            "SELECT * FROM ST_Read('https://example.org/a.kml?v=2#layer')",
+            "SELECT * FROM ST_Read(/* source */ 'big.kml')",
+            "SELECT * FROM ST_Read /* fn */ (/* arg */ 'big.kmz')",
             "SELECT * FROM ST_Read('a.shp') UNION ALL SELECT * FROM ST_Read('b.kml')",
         ] {
             assert!(reads_kml(sql), "{sql}");
@@ -1394,6 +1466,11 @@ mod tests {
             "SELECT * FROM ST_Read_Meta('big.kml')",
             "SELECT * FROM my_st_read('big.kml')",
             "SELECT 'big.kml' AS geom",
+            "SELECT 'ST_Read(''big.kml'')' AS note, ST_Point(1, 2) AS geom",
+            "SELECT ST_Point(1, 2) AS geom /* ST_Read('big.kml') */",
+            "SELECT ST_Point(1, 2) AS geom /* outer /* inner */ ST_Read('big.kml') */",
+            "SELECT ST_Point(1, 2) AS geom -- ST_Read('big.kml')",
+            "SELECT * FROM ST_Read('big.kml",
         ] {
             assert!(!reads_kml(sql), "{sql}");
         }

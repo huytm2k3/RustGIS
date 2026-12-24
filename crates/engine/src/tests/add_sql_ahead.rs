@@ -1343,7 +1343,18 @@ fn add_sql_says_that_st_read_of_a_kml_may_leave_out_extended_data() {
             s.run("layer.addSql", &json!({"sql": sql, "name": "Kml", "stream": false}))
         })
         .unwrap();
-        assert_eq!(s.notices_since(mark).iter().any(|n| n.text.contains("ExtendedData")), said, "{sql}");
+        let notices = s.notices_since(mark);
+        let notice = notices.iter().find(|n| n.text.contains("ExtendedData"));
+        assert_eq!(notice.is_some(), said, "{sql}");
+        if let Some(n) = notice {
+            assert!(n.loss.is_none(), "KML notice is a 'may', not a counted loss");
+            assert_eq!(
+                n.translated(|key, args| format!("{key}|{args:?}")).as_deref(),
+                Some(
+                    "{name}: ST_Read may give only a KML or KMZ file's name and description, without its ExtendedData fields|[(\"name\", \"Kml\")]"
+                )
+            );
+        }
     }
     let _ = std::fs::remove_dir_all(&dir);
 }
