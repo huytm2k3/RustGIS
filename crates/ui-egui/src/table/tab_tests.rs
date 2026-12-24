@@ -236,17 +236,45 @@ fn tab_stops_at_the_ends_of_a_row() {
     assert_eq!(editing(&h, key), cell(2, 0, "Charlie"), "still on the first column");
 }
 
-/// Text typed in the same frame as a Tab with no next cell has nowhere to go: said.
+/// Text typed (including IME commits) in the same frame as a Tab with no next cell has nowhere to
+/// go: said, while uncommitted IME preedit text is ignored.
 #[test]
 fn text_typed_after_the_last_tab_of_a_row_is_said() {
     let (mut h, key) = shown(data(4), false);
     let mark = h.state().session.notice_mark();
     edit(&mut h, key, 0, 2);
-    send(&mut h, vec![pressed(Key::Tab, Modifiers::NONE), Event::Text("lost".into())], true);
+    send(
+        &mut h,
+        vec![
+            pressed(Key::Tab, Modifiers::NONE),
+            Event::Text("lost".into()),
+            Event::Ime(egui::ImeEvent::Preedit { text: "draft".into(), active_range_chars: None }),
+            Event::Ime(egui::ImeEvent::Commit("字".into())),
+        ],
+        true,
+    );
     assert_eq!(editing(&h, key), None);
     let said = h.state().session.notices_since(mark);
     assert_eq!(said.len(), 1);
-    assert!(said[0].text.contains("“lost” wasn't written"), "{}", said[0].text);
+    assert!(said[0].text.contains("“lost字” wasn't written"), "{}", said[0].text);
+}
+
+/// Text typed after Tab when the table switches before the next frame is reported, not dropped.
+#[test]
+fn text_typed_after_tab_is_said_when_the_table_changes() {
+    let (mut h, key) = shown(data(4), false);
+    let other = h.state_mut().session.map_mut().add_dataset(data(2));
+    let mark = h.state().session.notice_mark();
+    edit(&mut h, key, 0, 0);
+    h.input_mut().events.extend([pressed(Key::Tab, Modifiers::NONE), Event::Text("typed".into())]);
+    h.step();
+    // Switch the displayed layer before the next frame opens the next cell.
+    h.state_mut().session.table_layer = Some(other);
+    h.run_steps(4);
+    assert_eq!(editing(&h, key), None);
+    let said = h.state().session.notices_since(mark);
+    assert_eq!(said.len(), 1);
+    assert!(said[0].text.contains("“typed” wasn't written"), "{}", said[0].text);
 }
 
 /// Next is the next column as shown: hidden ones are passed over and moved ones count where they
