@@ -56,19 +56,42 @@ impl Reads {
     /// desktop's: the browser queues no table edits (see [`crate::table::rows_moving`]).
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn writing_table(&self, opened: u64, id: u32, name: &str) -> bool {
+        self.table_writes(opened, id, name).next().is_some()
+    }
+
+    /// [`Self::writing_table`], by a write that can move the table's rows: any but a cell's value.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn moving_table_rows(&self, opened: u64, id: u32, name: &str) -> bool {
+        self.table_writes(opened, id, name).any(|a| a.command != "edit.setValue")
+    }
+
+    /// The value last asked to be written to field `field` of row `row`, if still to land.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn saving_value(&self, opened: u64, id: u32, name: &str, row: usize, field: &str) -> Option<String> {
+        let cell = |a: &&Asked| {
+            a.command == "edit.setValue"
+                && a.params.get("row").and_then(Value::as_u64) == u64::try_from(row).ok()
+                && a.params.get("field").and_then(Value::as_str) == Some(field)
+        };
+        self.table_writes(opened, id, name).filter(cell).last()?.params.get("value")?.as_str().map(str::to_string)
+    }
+
+    /// The writes to the table under way or waiting, in the order they land.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn table_writes<'a>(&'a self, opened: u64, id: u32, name: &'a str) -> impl Iterator<Item = &'a Asked> {
         // As the engine finds a table (`project::find_table`): its name, in any ASCII case, or its
         // id, spaces around it trimmed. Over-matching (two names alike but for case) only waits.
-        let names = |t: &Value| match t {
+        let names = move |t: &Value| match t {
             Value::Number(n) => n.as_u64() == Some(u64::from(id)),
             Value::String(s) => s.eq_ignore_ascii_case(name) || s.trim().parse::<u32>().ok() == Some(id),
             _ => false,
         };
-        let matches = |a: &Asked| {
+        let running = self.job.as_ref().filter(|job| job.gone.is_none()).map(|job| &job.asked);
+        running.into_iter().chain(&self.waiting).filter(move |a| {
             a.opened == opened
                 && rustgis_engine::cmd::edit::table_edit_in_background(a.command).is_some()
                 && a.params.get("table").is_some_and(names)
-        };
-        self.job.as_ref().is_some_and(|job| job.gone.is_none() && matches(&job.asked)) || self.waiting.iter().any(matches)
+        })
     }
 
     /// Closing a conversion preview cancels only its read, leaving unrelated queued work alone.
