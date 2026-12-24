@@ -217,37 +217,39 @@ fn read_grid(g: Node, map_crs: Option<&str>, extent: [f64; 4], per_mm: Option<f6
         (_, Some(mm), Some(per_mm)) if same_system => Some((mm, per_mm)),
         _ => None,
     };
-    let step = match scale {
-        Some((mm, per_mm)) if given > 0.0 => {
+    let converted = scale.filter(|_| given > 0.0);
+    let step = match converted {
+        Some((mm, per_mm)) => {
             // QGIS draws a page's grid from the map's lower left corner on the page, labelled with the
             // page's distance from there: RustGIS's lines are at round map coordinates.
             counts.paper += usize::from(unit != 0);
             given * mm * per_mm
         }
-        _ => {
+        None => {
             counts.fitted += 1;
             0.0
         }
     };
     // Its step across (`intervalY`, between the lines that run across) when it differs from `intervalX`'s.
     let differ = ix > 0.0 && iy > 0.0 && (ix - iy).abs() > 1e-9 * ix.max(iy);
-    let step_y = scale.filter(|_| differ && step > 0.0).map(|(mm, per_mm)| iy * mm * per_mm);
+    let step_y = converted.filter(|_| differ).map(|(mm, per_mm)| iy * mm * per_mm);
     // Lines one way only: drawn at one step both ways. (Two steps that don't convert are said as
     // a fitted step.)
     counts.steps += usize::from(unit != 3 && (ix <= 0.0 || iy <= 0.0));
     counts.offsets += usize::from(num(g, "offsetX").is_some_and(|v| v != 0.0) || num(g, "offsetY").is_some_and(|v| v != 0.0));
-    let within = |step: f64| match kind {
+    let within = |step: f64, positive: bool| match kind {
+        GridKind::Graticule if positive && step == 0.0 => f64::MIN_POSITIVE,
         GridKind::Graticule => step.min(MAX_GRATICULE_STEP),
-        GridKind::Measured if step > 0.0 => step.clamp(MIN_MEASURED_STEP, MAX_MEASURED_STEP),
+        GridKind::Measured if positive => step.clamp(MIN_MEASURED_STEP, MAX_MEASURED_STEP),
         GridKind::Measured => 0.0,
     };
-    let mut clamped = within(step) != step || step_y.is_some_and(|y| within(y) != y);
-    let step = within(step);
+    let mut clamped = within(step, converted.is_some()) != step || step_y.is_some_and(|y| within(y, true) != y);
+    let step = within(step, converted.is_some());
     // (Two brought to one limit are one step.)
-    let step_y = step_y.map(within).filter(|y| *y != step);
+    let step_y = step_y.map(|y| within(y, true)).filter(|y| *y != step);
     // Finer than RustGIS draws, over its map's extent in its own system: a measured grid widened
-    // past 100 lines across, a graticule drawn from 0.001° apart and cut at 200 longitudes, 400
-    // lines in all.
+    // past 100 lines across, a graticule drawn from 0.001° apart and cut at 200 longitudes, and 400
+    // lines in all (its latitudes alone, with a step across of their own).
     // (Neither system reading, the grid is drawn by its extent as it is.)
     let span = match (kind, map_read, own_read) {
         (_, None, None) => Some(extent),
@@ -260,7 +262,10 @@ fn read_grid(g: Node, map_crs: Option<&str>, extent: [f64; 4], per_mm: Option<f6
             GridKind::Measured => span.is_some_and(|e| (e[2] - e[0]).max(e[3] - e[1]) / step_y.map_or(step, |y| y.min(step)) > 100.0),
             GridKind::Graticule => {
                 let across = step_y.unwrap_or(step);
-                let lines = |a: f64, b: f64, step: f64| (b / step.max(0.001)).floor() - (a / step.max(0.001)).floor() + 1.0;
+                let lines = |a: f64, b: f64, step: f64| {
+                    let s = step.max(0.001);
+                    ((b + s * 1e-9) / s).floor() - (a / s).floor() + 1.0
+                };
                 // The latitudes have a budget of their own when their step is (#4019).
                 step.min(across) < 0.001
                     || span.is_some_and(|e| {

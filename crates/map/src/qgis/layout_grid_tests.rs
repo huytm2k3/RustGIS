@@ -857,6 +857,24 @@ fn each_of_two_steps_is_limited_and_judged() {
     assert_eq!(deg(r#"intervalX="0.5" intervalY="0.002""#), ((0.5, Some(0.002)), false, true), "501 latitudes");
     assert_eq!(deg(r#"intervalX="0.005" intervalY="0.5""#), ((0.005, Some(0.5)), false, true), "301 longitudes");
     assert_eq!(deg(r#"intervalX="0.5" intervalY="100""#), ((0.5, Some(crate::layout::MAX_GRATICULE_STEP)), true, false));
+    // Endpoint tolerance matches the renderer: an upper bound within step * 1e-9 of the 201st line
+    // counts as past 200 longitudes.
+    assert_eq!(
+        said("EPSG:4326", [0.0, 0.0, 1.999_999_999_999, 1.0], r#"intervalX="0.01" intervalY="0.5""#),
+        ((0.01, Some(0.5)), false, true)
+    );
+    assert_eq!(said("EPSG:4326", [0.0, 0.0, 1.99, 1.0], r#"intervalX="0.01" intervalY="0.5""#), ((0.01, Some(0.5)), false, false));
+    // A positive page step whose conversion underflows to 0.0 still clamps to the minimum rather
+    // than becoming 0.0 or dropping the other axis.
+    let small = [2_696_300.0, 1_261_200.0, 2_696_315.0, 1_261_215.0];
+    assert_eq!(
+        said("EPSG:2056", small, r#"unit="1" intervalX="500" intervalY="5e-324""#),
+        ((50.0, Some(crate::layout::MIN_MEASURED_STEP)), true, false)
+    );
+    assert_eq!(
+        said("EPSG:2056", small, r#"unit="1" intervalX="5e-324" intervalY="500""#),
+        ((crate::layout::MIN_MEASURED_STEP, Some(50.0)), true, false)
+    );
 }
 
 /// A second step that isn't a number, or is none, leaves lines one way only, as before.
