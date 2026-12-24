@@ -558,7 +558,7 @@ pub(crate) fn prune_views(app: &mut RustGisApp) {
     if app.table.opened != app.session.opened {
         app.table.views.clear();
         app.table.stats = None;
-        app.table.editing = None;
+        drop_editing(app);
         if let Some(tab) = app.table.tab.take() {
             notify_stranded(app, &stranded_text(&tab.typed));
         }
@@ -590,13 +590,11 @@ pub(crate) fn prune_views(app: &mut RustGisApp) {
             app.table.sort_schema = current.map(|fields| (key, fields.clone()));
         }
     }
-    if app.table.editing.as_ref().is_some_and(|edit| {
+    let drop_edit = app.table.editing.as_ref().is_some_and(|edit| {
         // By the columns alone: a column renamed (its alias) keeps the draft typed in it.
         fields_for(edit.view).is_none_or(|fields| !same_columns(fields, &edit.schema))
             || matches!(edit.view, ViewKey::Table(id) if project.table(id).is_none_or(|t| Some(t.instance_id()) != edit.table_instance))
-    }) {
-        app.table.editing = None;
-    }
+    });
     // The column being renamed is gone, or another field took its place.
     if app.table.renaming.as_ref().is_some_and(|r| {
         fields_for(r.view).is_none_or(|fields| !same_columns(fields, &r.schema))
@@ -615,6 +613,9 @@ pub(crate) fn prune_views(app: &mut RustGisApp) {
         ViewKey::Table(id) => project.table(id).is_none_or(|t| !a.fits(a.view, Some(t.instance_id()), &t.dataset)),
     }) {
         app.table.anchor = None;
+    }
+    if drop_edit {
+        drop_editing(app);
     }
 }
 
@@ -904,6 +905,13 @@ fn notify_stranded(app: &mut RustGisApp, text: &str) {
     }
 }
 
+/// Drops any open cell editor, reporting committed text buffered in it before its box could draw.
+fn drop_editing(app: &mut RustGisApp) {
+    if let Some(e) = app.table.editing.take() {
+        notify_stranded(app, &stranded_text(&e.typed));
+    }
+}
+
 impl CellEdit {
     /// An edit of column `col` in its opening schema, starting from `text` and taking focus.
     /// A schema change or table replacement discards it instead of redirecting the draft.
@@ -1058,7 +1066,7 @@ fn begin(app: &mut RustGisApp, ctx: &egui::Context) -> Option<(Vec<egui::Key>, O
     // another, it is dropped rather than written later to whatever row has its place.
     let showing = showing(app);
     if app.table.editing.as_ref().is_some_and(|e| Some(e.view) != showing) {
-        app.table.editing = None;
+        drop_editing(app);
     }
     if app.table.tab.as_ref().is_some_and(|t| Some(t.view) != showing)
         && let Some(tab) = app.table.tab.take()
@@ -1218,7 +1226,7 @@ fn contents(app: &mut RustGisApp, ui: &mut Ui, keys: Vec<egui::Key>, layer_id: O
             if ui.add(egui::Button::new(tl!("×")).frame(false)).on_hover_text(tl!("Close table")).clicked() {
                 app.session.table_layer = None;
                 app.session.table_standalone = None;
-                app.table.editing = None;
+                drop_editing(app);
             }
             // Detach, or in its window Attach, the way back, stays in sight by Close, outside the
             // toolbar's scrolling row: the window is never so narrow that Attach can't show.
@@ -1969,7 +1977,7 @@ fn contents(app: &mut RustGisApp, ui: &mut Ui, keys: Vec<egui::Key>, layer_id: O
         }
     }
     if let Some((col, name, text, schema)) = rename_column {
-        app.table.editing = None;
+        drop_editing(app);
         app.table.renaming = Some(ColumnRename { view: key, table_instance, schema, col, name, text, focus: true });
     }
     if let Some(name) = delete_field {

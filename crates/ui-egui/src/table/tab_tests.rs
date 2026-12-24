@@ -249,14 +249,14 @@ fn text_typed_after_the_last_tab_of_a_row_is_said() {
             pressed(Key::Tab, Modifiers::NONE),
             Event::Text("lost".into()),
             Event::Ime(egui::ImeEvent::Preedit { text: "draft".into(), active_range_chars: None }),
-            Event::Ime(egui::ImeEvent::Commit("字".into())),
+            Event::Ime(egui::ImeEvent::Commit("ime".into())),
         ],
         true,
     );
     assert_eq!(editing(&h, key), None);
     let said = h.state().session.notices_since(mark);
     assert_eq!(said.len(), 1);
-    assert!(said[0].text.contains("“lost字” wasn't written"), "{}", said[0].text);
+    assert!(said[0].text.contains("“lostime” wasn't written"), "{}", said[0].text);
 }
 
 /// Text typed after Tab when the table switches before the next frame is reported, not dropped.
@@ -275,6 +275,25 @@ fn text_typed_after_tab_is_said_when_the_table_changes() {
     let said = h.state().session.notices_since(mark);
     assert_eq!(said.len(), 1);
     assert!(said[0].text.contains("“typed” wasn't written"), "{}", said[0].text);
+}
+
+/// Buffered text on a restored editor after a refused Tab is reported if the table switches before
+/// the box redraws.
+#[test]
+fn text_typed_after_refused_tab_is_said_when_the_table_changes() {
+    let (mut h, key) = shown(data(4), false);
+    let other = h.state_mut().session.map_mut().add_dataset(data(2));
+    edit(&mut h, key, 0, 2);
+    let mark = h.state().session.notice_mark();
+    h.input_mut().events.extend([Event::Text("x".into()), pressed(Key::Tab, Modifiers::NONE), Event::Text("extra".into())]);
+    h.step();
+    // Refusal restored the editor with "extra" buffered in `CellEdit::typed`; switch views before
+    // the next frame draws it.
+    h.state_mut().session.table_layer = Some(other);
+    h.run_steps(4);
+    assert_eq!(editing(&h, key), None);
+    let said = h.state().session.notices_since(mark);
+    assert!(said.iter().any(|n| n.text.contains("“extra” wasn't written")), "{said:?}");
 }
 
 /// Next is the next column as shown: hidden ones are passed over and moved ones count where they
