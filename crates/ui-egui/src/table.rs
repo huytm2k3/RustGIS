@@ -781,6 +781,9 @@ struct CellEdit {
     early: Option<Early>,
     /// The keys pressed before this box could take them.
     typed: Vec<egui::Event>,
+    /// `was` is a value still being saved, which may yet be refused.
+    #[cfg(not(target_arch = "wasm32"))]
+    on_its_way: bool,
     /// Its row's place among the rows shown, when last drawn: moved (a value saved in the
     /// background re-sorts the rows), it is scrolled to.
     place: Option<usize>,
@@ -852,6 +855,8 @@ impl CellEdit {
             focus: true,
             early: None,
             typed: Vec::new(),
+            #[cfg(not(target_arch = "wasm32"))]
+            on_its_way: false,
             place: None,
         }
     }
@@ -1327,10 +1332,27 @@ fn contents(app: &mut RustGisApp, ui: &mut Ui, keys: Vec<egui::Key>, layer_id: O
         && let Some(field) = ds.fields.get(e.col)
         && app.reads.writing_table(app.session.opened, id, &t.name)
         && let Some(row) = ds.features.rows().position(|r| r.id() == e.fid)
-        && let Some(value) = app.reads.saving_value(app.session.opened, id, &t.name, row, &field.name)
+        && let Some(value) = app.reads.saving_value(app.session.opened, &app.session.project.tables, id, row, &field.name)
     {
         e.was.clone_from(&value);
         e.text = value;
+        e.on_its_way = true;
+    }
+    // Landed or refused, the cell holds what it holds: that is what an unchanged value is now.
+    #[cfg(not(target_arch = "wasm32"))]
+    if let ViewKey::Table(id) = key
+        && let Some(e) = app.table.editing.as_mut().filter(|e| e.view == key && e.on_its_way)
+        && let Some(field) = ds.fields.get(e.col)
+        && let Some(row) = ds.features.rows().position(|r| r.id() == e.fid)
+        && app.reads.saving_value(app.session.opened, &app.session.project.tables, id, row, &field.name).is_none()
+    {
+        let stored = ds.value(row, e.col);
+        let stored = if stored.is_null() { String::new() } else { stored.to_string() };
+        if e.text == e.was {
+            e.text.clone_from(&stored);
+        }
+        e.was = stored;
+        e.on_its_way = false;
     }
     // A value saved in the background can re-sort the rows under the cell being typed in.
     if let Some(e) = app.table.editing.as_mut().filter(|e| e.view == key) {
@@ -1951,11 +1973,16 @@ fn contents(app: &mut RustGisApp, ui: &mut Ui, keys: Vec<egui::Key>, layer_id: O
         }
         // Refused (editing turned off, a domain or rule): said, unless the command said so.
         let mark = app.session.notice_mark();
-        if let Err(e) = app.run("edit.setValue", target(json!({"row": r, "field": fd.name, "value": text}))) {
-            if app.session.notices_since(mark).is_empty() {
-                app.session.notify(e, true);
+        match app.run("edit.setValue", target(json!({"row": r, "field": fd.name, "value": text}))) {
+            Err(e) => {
+                if app.session.notices_since(mark).is_empty() {
+                    app.session.notify(e, true);
+                }
+                refused = Some((fid, c, text, was));
             }
-            refused = Some((fid, c, text, was));
+            #[cfg(not(target_arch = "wasm32"))]
+            Ok(answer) if matches!(key, ViewKey::Table(_)) && answer.get("waiting").is_some() => app.reads.hold_to_record(fid),
+            Ok(_) => {}
         }
     }
     if let Some((tab, schema)) = tabbed {
@@ -1964,6 +1991,10 @@ fn contents(app: &mut RustGisApp, ui: &mut Ui, keys: Vec<egui::Key>, layer_id: O
             Some((fid, col, text, was)) => {
                 let mut again = CellEdit::new(key, fid, col, text, &schema, table_instance);
                 again.was = was;
+                // What was typed after the Tab is this box's, the caret where it was.
+                let id = egui::Id::unique(("table_cell", key, fid, col));
+                let selected = egui::text_edit::TextEditState::load(ui.ctx(), id).and_then(|state| state.cursor.char_range());
+                (again.early, again.typed) = (Some(Early::Kept(selected)), tab.typed);
                 app.table.editing = Some(again);
             }
             None => app.table.tab = Some(tab),

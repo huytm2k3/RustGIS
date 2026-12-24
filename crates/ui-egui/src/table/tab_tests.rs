@@ -300,6 +300,22 @@ fn a_refused_value_keeps_the_editor_on_its_cell() {
     assert_eq!(values(&h, key, 0)[0], "Alpha");
 }
 
+/// What is typed right after a refused Tab goes into the editor that stays, however it arrives.
+#[test]
+fn what_is_typed_right_after_a_refused_tab_stays_with_the_cell() {
+    for at_once in [true, false] {
+        let (mut h, key) = shown(data(4), false);
+        edit(&mut h, key, 0, 2);
+        send(&mut h, vec![Event::Text("x".into()), pressed(Key::Tab, Modifiers::NONE), Event::Text("y".into())], at_once);
+        assert_eq!(editing(&h, key), cell(0, 2, "1xy"), "at once: {at_once}");
+        press(&mut h, Key::Escape);
+        edit(&mut h, key, 0, 2);
+        send(&mut h, vec![Event::Text("x".into()), pressed(Key::Tab, Modifiers::NONE), pressed(Key::Escape, Modifiers::NONE)], at_once);
+        assert_eq!(editing(&h, key), None, "at once: {at_once}");
+        assert_eq!(values(&h, key, 0)[2], "1");
+    }
+}
+
 /// Sorted by the column just typed in, the row moves and the editor goes with it, scrolled to.
 #[test]
 fn the_editor_goes_with_a_row_the_value_re_sorts() {
@@ -426,6 +442,13 @@ mod saved_in_the_background {
         h.state_mut().run_by_user(command, p).unwrap();
     }
 
+    /// Writes that fail, changing nothing: what is queued after them is still waiting frames on.
+    fn queue_failing(h: &mut Window, id: u32) {
+        for _ in 0..50 {
+            queue(h, "edit.setValue", json!({"table": id, "row": 99, "field": "Rank", "value": "0"}));
+        }
+    }
+
     /// A value typed while the last is still being saved waits for it: none is dropped.
     #[test]
     fn values_tabbed_in_quickly_are_all_saved() {
@@ -534,5 +557,68 @@ mod saved_in_the_background {
         land(&mut h);
         let ds = dataset(&h, key);
         assert_eq!((0..ds.features.len()).map(|r| ds.value(r, 0).to_string()).collect::<Vec<_>>(), ["Alpha", "Charlie", "Delta"]);
+    }
+
+    /// Undo while a value waits can put rows back above its record: the row number it was asked
+    /// by then names another one, so it isn't written.
+    #[test]
+    fn a_waiting_value_is_not_written_to_the_row_undo_moved_under_it() {
+        let (mut h, key) = shown(data(4), true);
+        let ViewKey::Table(id) = key else { panic!() };
+        h.state_mut().run("edit.delete", json!({"table": id, "rows": [0]})).unwrap();
+        h.state_mut().reads_off_frame = true;
+        h.run_steps(2);
+        // So the two typed are still waiting at the Undo.
+        queue_failing(&mut h, id);
+        edit_now(&mut h, key, 0, 0);
+        h.input_mut().events.extend([Event::Text(" one".into()), pressed(Key::Tab, Modifiers::NONE)]);
+        h.step();
+        h.input_mut().events.extend([Event::Text("two".into()), pressed(Key::Enter, Modifiers::NONE)]);
+        h.step();
+        h.state_mut().run("edit.undo", serde_json::Value::Null).unwrap();
+        land(&mut h);
+        let ds = dataset(&h, key);
+        assert_eq!(ds.features.len(), 4);
+        assert_eq!(values(&h, key, 0), ["Alpha", "note Alpha", "1"], "not the record the values were typed in");
+        assert!(h.state().session.notices.iter().any(|n| n.text.contains("“two” wasn't written to Note")));
+    }
+
+    /// Two tables can share a name, which a write by name then means the first of: the other's
+    /// cell doesn't open with that value.
+    #[test]
+    fn a_value_on_its_way_to_another_table_of_the_name_is_not_shown() {
+        let (mut h, _) = shown(data(4), true);
+        let id = h.state_mut().session.project.add_table(data(4));
+        h.state_mut().session.table_standalone = Some(id);
+        h.run_steps(4);
+        let key = ViewKey::Table(id);
+        h.state_mut().reads_off_frame = true;
+        queue_failing(&mut h, id);
+        queue(&mut h, "edit.setValue", json!({"table": "Places", "row": 0, "field": "Name", "value": "Zulu"}));
+        edit_now(&mut h, key, 0, 0);
+        assert_eq!(editing(&h, key), cell(0, 0, "Alpha"));
+    }
+
+    /// A value on its way can still be refused: the cell open on it then shows what it holds,
+    /// so that the value typed again is written rather than taken for unchanged.
+    #[test]
+    fn a_cell_opened_on_a_value_then_refused_shows_what_it_holds() {
+        let (mut h, key) = shown(data(4), true);
+        let ViewKey::Table(id) = key else { panic!() };
+        h.state_mut().reads_off_frame = true;
+        queue_failing(&mut h, id);
+        queue(&mut h, "edit.setValue", json!({"table": id, "row": 0, "field": "Name", "value": "Zulu"}));
+        edit_now(&mut h, key, 0, 0);
+        assert_eq!(editing(&h, key), cell(0, 0, "Zulu"));
+        h.state_mut().run("edit.enable", json!({"on": false})).unwrap();
+        land(&mut h);
+        assert_eq!(editing(&h, key), cell(0, 0, "Alpha"));
+        h.state_mut().run("edit.enable", json!({"on": true})).unwrap();
+        h.event(pressed(Key::A, Modifiers::COMMAND));
+        h.event(Event::Text("Zulu".into()));
+        h.event(pressed(Key::Enter, Modifiers::NONE));
+        h.run_steps(4);
+        land(&mut h);
+        assert_eq!(values(&h, key, 0)[0], "Zulu");
     }
 }
