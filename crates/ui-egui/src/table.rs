@@ -4973,9 +4973,52 @@ mod tests {
         let at = h.ctx.memory(|m| m.area_rect(dialog.id)).expect("the dialog was drawn").center();
         assert_eq!(h.ctx.layer_id_at(at), Some(dialog), "the dialog is under the table");
 
-        h.state_mut().run("ui.dialog", open).unwrap();
+        h.state_mut().run("ui.dialog", open.clone()).unwrap();
         h.run_steps(4);
         assert_eq!(h.state().dialogs.text, "typed");
+
+        // An unrelated window opened while the table is detached stays in front of Calculate Field,
+        // and asking for Calculate Field again brings it back forward without losing the draft.
+        open_window(&mut h, SHORTCUTS);
+        let shortcuts = id(egui::Id::unique(SHORTCUTS));
+        let top_of = |h: &egui_kittest::Harness<'static, RustGisApp>, a: egui::LayerId, b: egui::LayerId| {
+            h.ctx.memory(|m| m.layer_ids().filter(|&l| l == a || l == b).last())
+        };
+        assert_eq!(top_of(&h, dialog, shortcuts), Some(shortcuts), "unrelated window stays over Calculate Field");
+
+        h.state_mut().run("ui.dialog", open).unwrap();
+        h.run_steps(4);
+        assert_eq!(top_of(&h, dialog, shortcuts), Some(dialog), "re-requesting brings Calculate Field forward");
+        assert_eq!(h.state().dialogs.text, "typed");
+    }
+
+    /// Replacing a standalone table in place (same numeric id, new live instance) resets an open
+    /// Calculate Field dialog when asked for again instead of keeping the old table's draft.
+    #[test]
+    fn replaced_standalone_table_resets_calculate_field_draft() {
+        let mut app = RustGisApp::with_sample();
+        let make = |field: &str| {
+            let mut ds = Dataset::new("Summary", rustgis_engine::data::GeometryType::None, fields(&[field]));
+            ds.push(None, vec![V::Text("a".into())]);
+            ds
+        };
+        let id = app.session.project.put_table(make("old_col"));
+        let open = json!({"name": "calculateField", "table": id});
+        app.run("ui.dialog", open.clone()).unwrap();
+        assert_eq!(app.dialogs.a, "old_col");
+        app.dialogs.text = "draft".into();
+
+        // Asking again on the same live table keeps the draft and sets forward.
+        app.run("ui.dialog", open.clone()).unwrap();
+        assert_eq!(app.dialogs.text, "draft");
+        assert!(app.dialogs.forward);
+
+        // Replacing the table keeps its id but gives it a new instance_id.
+        let replaced = app.session.project.put_table(make("new_col"));
+        assert_eq!(replaced, id);
+        app.run("ui.dialog", open).unwrap();
+        assert_eq!(app.dialogs.a, "new_col");
+        assert!(app.dialogs.text.is_empty());
     }
 
     /// Opens one of the three windows as a user does: from the column's menu, or Settings.
