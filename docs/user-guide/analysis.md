@@ -83,9 +83,9 @@ another's. At the end of the row the editor closes and the outline stays on the 
 can't be saved (letters in a number column, say), it says why and the editor stays where it is until
 you correct it or press Escape. A row the value moves in a sorted table is scrolled to; one the
 filter now hides ends the editing. On the desktop, a standalone table's values are saved in the
-background, one after another: you needn't wait for the last one. A value refused only as it is
-saved (by a data rule, say), or whose row has changed by then (an Undo), is said, but the editor has
-already moved on.
+background: one typed while the last is still being saved isn't written, it says so, and Tab leaves
+the editor on its cell with it, to press Tab or Enter again once the save has finished. A value
+refused only as it is saved (by a data rule, say) is said after the editor has moved on.
 
 **Detach**, at the end of the table's toolbar, moves the table to a window of its own, for a
 second monitor: a system window on the desktop, a window inside the app in the browser. There it

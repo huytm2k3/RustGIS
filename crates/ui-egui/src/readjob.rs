@@ -13,8 +13,6 @@ use std::sync::Arc;
 use egui::Ui;
 use rustgis_engine::analysis::control::Control;
 use rustgis_engine::cmd::reads;
-#[cfg(not(target_arch = "wasm32"))]
-use rustgis_engine::project::{Table, find_table};
 use serde_json::{Value, json};
 
 use crate::RustGisApp;
@@ -58,57 +56,19 @@ impl Reads {
     /// desktop's: the browser queues no table edits (see [`crate::table::rows_moving`]).
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn writing_table(&self, opened: u64, id: u32, name: &str) -> bool {
-        self.table_writes(opened, id, name).next().is_some()
-    }
-
-    /// [`Self::writing_table`], by a write that can move the table's rows: any but a cell's value.
-    #[cfg(not(target_arch = "wasm32"))]
-    pub(crate) fn moving_table_rows(&self, opened: u64, id: u32, name: &str) -> bool {
-        self.table_writes(opened, id, name).any(|a| a.command != "edit.setValue")
-    }
-
-    /// Ties the write just queued to record `fid`: should its row number name another record
-    /// by the time it starts (an Undo can put rows back above it), it isn't made.
-    #[cfg(not(target_arch = "wasm32"))]
-    pub(crate) fn hold_to_record(&mut self, fid: u64) {
-        if let Some(asked) = self.waiting.back_mut() {
-            asked.record = Some(fid);
-        }
-    }
-
-    /// The value last asked to be written to field `field` of row `row`, if still to land.
-    #[cfg(not(target_arch = "wasm32"))]
-    pub(crate) fn saving_value(&self, opened: u64, tables: &[Table], id: u32, row: usize, field: &str) -> Option<String> {
-        let name = &tables.iter().find(|t| t.id == id)?.name;
-        // By the engine's own rule: a name two tables share means one of them only.
-        let this = |a: &&Asked| match a.params.get("table") {
-            Some(Value::String(s)) => find_table(tables, s).and_then(|i| tables.get(i)).is_some_and(|t| t.id == id),
-            _ => true,
-        };
-        let cell = |a: &&Asked| {
-            a.command == "edit.setValue"
-                && a.params.get("row").and_then(Value::as_u64) == u64::try_from(row).ok()
-                && a.params.get("field").and_then(Value::as_str) == Some(field)
-        };
-        self.table_writes(opened, id, name).filter(cell).filter(this).last()?.params.get("value")?.as_str().map(str::to_string)
-    }
-
-    /// The writes to the table under way or waiting, in the order they land.
-    #[cfg(not(target_arch = "wasm32"))]
-    fn table_writes<'a>(&'a self, opened: u64, id: u32, name: &'a str) -> impl Iterator<Item = &'a Asked> {
         // As the engine finds a table (`project::find_table`): its name, in any ASCII case, or its
         // id, spaces around it trimmed. Over-matching (two names alike but for case) only waits.
-        let names = move |t: &Value| match t {
+        let names = |t: &Value| match t {
             Value::Number(n) => n.as_u64() == Some(u64::from(id)),
             Value::String(s) => s.eq_ignore_ascii_case(name) || s.trim().parse::<u32>().ok() == Some(id),
             _ => false,
         };
-        let running = self.job.as_ref().filter(|job| job.gone.is_none()).map(|job| &job.asked);
-        running.into_iter().chain(&self.waiting).filter(move |a| {
+        let matches = |a: &Asked| {
             a.opened == opened
                 && rustgis_engine::cmd::edit::table_edit_in_background(a.command).is_some()
                 && a.params.get("table").is_some_and(names)
-        })
+        };
+        self.job.as_ref().is_some_and(|job| job.gone.is_none() && matches(&job.asked)) || self.waiting.iter().any(matches)
     }
 
     /// Closing a conversion preview cancels only its read, leaving unrelated queued work alone.
@@ -174,9 +134,6 @@ struct Asked {
     then: Option<Completion>,
     /// A direct relay archive call owns its real completion, rather than a Native callback.
     relay: Option<rustgis_assistant::relay::Relay>,
-    /// The record a cell's value was typed in, where it waits: see [`Reads::hold_to_record`].
-    #[cfg(not(target_arch = "wasm32"))]
-    record: Option<u64>,
     /// Bounds automatic background retries when an image overview lands during shape fitting.
     #[cfg(not(target_arch = "wasm32"))]
     retried_overview: bool,
@@ -505,8 +462,6 @@ fn run_presented(
         then,
         relay: None,
         #[cfg(not(target_arch = "wasm32"))]
-        record: None,
-        #[cfg(not(target_arch = "wasm32"))]
         retried_overview: false,
         replaces: (command == "project.open").then(|| revision(app)),
     };
@@ -579,8 +534,6 @@ pub fn admitted(app: &mut RustGisApp, ahead: reads::ReadAhead, relay: rustgis_as
         origin: None,
         then: None,
         relay: Some(relay),
-        #[cfg(not(target_arch = "wasm32"))]
-        record: None,
         #[cfg(not(target_arch = "wasm32"))]
         retried_overview: false,
         replaces: None,
@@ -767,23 +720,6 @@ fn placed(app: &RustGisApp, asked: &Asked) -> Result<Value, Gone> {
     let mut p = asked.params.clone();
     p["layer"] = json!(l.id);
     Ok(p)
-}
-
-/// Why a cell's value that waited isn't written: its row number names another record by now.
-#[cfg(not(target_arch = "wasm32"))]
-fn moved_from_record(app: &RustGisApp, asked: &Asked) -> Option<String> {
-    let fid = asked.record?;
-    let table = asked.params.get("table").and_then(Value::as_u64).and_then(|id| app.session.project.table(u32::try_from(id).ok()?))?;
-    let row = asked.params.get("row").and_then(Value::as_u64).and_then(|row| usize::try_from(row).ok())?;
-    // Another project's, or a table gone: the engine says that as it starts.
-    if asked.opened != app.session.opened || table.dataset.features.row(row).is_some_and(|r| r.id() == fid) {
-        return None;
-    }
-    let text = |key| asked.params.get(key).and_then(Value::as_str).unwrap_or_default().trim();
-    Some(crate::i18n::fmt(
-        "“{text}” wasn't written to {field}: the table's rows changed while it waited. Type it again.",
-        &[("text", text("value")), ("field", text("field"))],
-    ))
 }
 
 /// Starts `asked`'s read with `p`, or runs it here when it reads nothing ahead (or its thread
@@ -1128,11 +1064,6 @@ pub fn land(app: &mut RustGisApp) -> bool {
     // The next waiting, until one reads on its thread.
     while app.reads.job.is_none() {
         let Some(asked) = app.reads.waiting.pop_front() else { break };
-        #[cfg(not(target_arch = "wasm32"))]
-        if let Some(why) = moved_from_record(app, &asked) {
-            app.session.notify(why, true);
-            continue;
-        }
         match placed(app, &asked) {
             // A failure is said by the command.
             Ok(p) => {

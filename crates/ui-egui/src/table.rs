@@ -153,20 +153,6 @@ pub(crate) fn rows_moving(app: &RustGisApp, id: u32) -> Option<&'static str> {
     }
 }
 
-/// Whether an edit of standalone table `id` is still to land that can move its rows, so a value
-/// can't be written by a row number read now. Values waiting for one another don't move them.
-fn rows_may_move(app: &RustGisApp, id: u32) -> bool {
-    #[cfg(not(target_arch = "wasm32"))]
-    {
-        app.session.project.table(id).is_some_and(|t| app.reads.moving_table_rows(app.session.opened, id, &t.name))
-    }
-    #[cfg(target_arch = "wasm32")]
-    {
-        let _ = (app, id);
-        false
-    }
-}
-
 /// `edit.delete`'s `"rows"` for a table's selected rows (sorted, once each): a row alone as its
 /// number, consecutive rows as one `[first, last]` run, so that every row of a large table goes
 /// as one value rather than one a row.
@@ -781,9 +767,6 @@ struct CellEdit {
     early: Option<Early>,
     /// The keys pressed before this box could take them.
     typed: Vec<egui::Event>,
-    /// `was` is a value still being saved, which may yet be refused.
-    #[cfg(not(target_arch = "wasm32"))]
-    on_its_way: bool,
     /// Its row's place among the rows shown, when last drawn: moved (a value saved in the
     /// background re-sorts the rows), it is scrolled to.
     place: Option<usize>,
@@ -855,8 +838,6 @@ impl CellEdit {
             focus: true,
             early: None,
             typed: Vec::new(),
-            #[cfg(not(target_arch = "wasm32"))]
-            on_its_way: false,
             place: None,
         }
     }
@@ -1296,6 +1277,8 @@ fn contents(app: &mut RustGisApp, ui: &mut Ui, keys: Vec<egui::Key>, layer_id: O
     if app.table.current.as_mut().is_some_and(|c| !c.follow(&table)) {
         app.table.current = None;
     }
+    // Text typed after a Tab that had no next cell to go to.
+    let mut stranded = String::new();
     // Tab's value is kept by now: the next cell opens in the rows as they are with it. A row the
     // filter now leaves out ends the editing.
     if let Some(tab) = app.table.tab.take()
@@ -1315,6 +1298,15 @@ fn contents(app: &mut RustGisApp, ui: &mut Ui, keys: Vec<egui::Key>, layer_id: O
                 (e.early, e.typed) = (Some(Early::All), tab.typed);
             }
         } else {
+            // What was typed after it has no cell to go into.
+            stranded = tab
+                .typed
+                .iter()
+                .filter_map(|e| match e {
+                    egui::Event::Text(text) | egui::Event::Paste(text) => Some(text.as_str()),
+                    _ => None,
+                })
+                .collect();
             ui.memory_mut(|m| {
                 if let Some(id) = m.focused() {
                     m.surrender_focus(id);
@@ -1322,37 +1314,6 @@ fn contents(app: &mut RustGisApp, ui: &mut Ui, keys: Vec<egui::Key>, layer_id: O
             });
         }
         ui.ctx().request_repaint();
-    }
-    // A cell opened while its last value is still being saved shows that value: the one the rows
-    // hold would otherwise pass for unchanged when typed again.
-    #[cfg(not(target_arch = "wasm32"))]
-    if let ViewKey::Table(id) = key
-        && let Some(e) = app.table.editing.as_mut().filter(|e| e.view == key && e.focus && e.text == e.was)
-        && let Some(t) = app.session.project.table(id)
-        && let Some(field) = ds.fields.get(e.col)
-        && app.reads.writing_table(app.session.opened, id, &t.name)
-        && let Some(row) = ds.features.rows().position(|r| r.id() == e.fid)
-        && let Some(value) = app.reads.saving_value(app.session.opened, &app.session.project.tables, id, row, &field.name)
-    {
-        e.was.clone_from(&value);
-        e.text = value;
-        e.on_its_way = true;
-    }
-    // Landed or refused, the cell holds what it holds: that is what an unchanged value is now.
-    #[cfg(not(target_arch = "wasm32"))]
-    if let ViewKey::Table(id) = key
-        && let Some(e) = app.table.editing.as_mut().filter(|e| e.view == key && e.on_its_way)
-        && let Some(field) = ds.fields.get(e.col)
-        && let Some(row) = ds.features.rows().position(|r| r.id() == e.fid)
-        && app.reads.saving_value(app.session.opened, &app.session.project.tables, id, row, &field.name).is_none()
-    {
-        let stored = ds.value(row, e.col);
-        let stored = if stored.is_null() { String::new() } else { stored.to_string() };
-        if e.text == e.was {
-            e.text.clone_from(&stored);
-        }
-        e.was = stored;
-        e.on_its_way = false;
     }
     // A value saved in the background can re-sort the rows under the cell being typed in.
     if let Some(e) = app.table.editing.as_mut().filter(|e| e.view == key) {
@@ -1854,6 +1815,10 @@ fn contents(app: &mut RustGisApp, ui: &mut Ui, keys: Vec<egui::Key>, layer_id: O
         (tab, ds.fields.clone())
     });
     let mut refused: Option<(u64, usize, String, String)> = None;
+    if !stranded.is_empty() {
+        let msg = crate::i18n::fmt("“{text}” wasn't written: Tab had no next cell to type it in.", &[("text", &stranded)]);
+        app.session.notify(msg, true);
+    }
     if let Some((i, name)) = statistics
         && let Some(layer) = layer_id
     {
@@ -1961,7 +1926,7 @@ fn contents(app: &mut RustGisApp, ui: &mut Ui, keys: Vec<egui::Key>, layer_id: O
         // to land (a Delete), the number would name another record once it has. Said, and
         // nothing is written.
         if let ViewKey::Table(id) = key
-            && rows_may_move(app, id)
+            && rows_moving(app, id).is_some()
         {
             let msg = crate::i18n::fmt(
                 "“{text}” wasn't written to {field}: the table's last edit is still being made. Type it again once it has finished.",
@@ -1973,16 +1938,11 @@ fn contents(app: &mut RustGisApp, ui: &mut Ui, keys: Vec<egui::Key>, layer_id: O
         }
         // Refused (editing turned off, a domain or rule): said, unless the command said so.
         let mark = app.session.notice_mark();
-        match app.run("edit.setValue", target(json!({"row": r, "field": fd.name, "value": text}))) {
-            Err(e) => {
-                if app.session.notices_since(mark).is_empty() {
-                    app.session.notify(e, true);
-                }
-                refused = Some((fid, c, text, was));
+        if let Err(e) = app.run("edit.setValue", target(json!({"row": r, "field": fd.name, "value": text}))) {
+            if app.session.notices_since(mark).is_empty() {
+                app.session.notify(e, true);
             }
-            #[cfg(not(target_arch = "wasm32"))]
-            Ok(answer) if matches!(key, ViewKey::Table(_)) && answer.get("waiting").is_some() => app.reads.hold_to_record(fid),
-            Ok(_) => {}
+            refused = Some((fid, c, text, was));
         }
     }
     if let Some((tab, schema)) = tabbed {
