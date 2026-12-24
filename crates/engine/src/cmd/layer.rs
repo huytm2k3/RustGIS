@@ -8527,6 +8527,13 @@ fn add_sql(s: &mut Session, p: &Value) -> CmdResult {
             parts,
             recorded_out.is_some().then_some(&mut recorded_reports),
         )?;
+        // A "may": DuckDB doesn't say what its KML reader left out, so this isn't a counted loss.
+        if duckdb::reads_kml(sql) {
+            s.notify(
+                format!("{name}: ST_Read may give only a KML or KMZ file's name and description, without its ExtendedData fields"),
+                false,
+            );
+        }
         let landed_map = s.map().instance_id();
         let live_ids: Vec<u32> =
             added["layers"].as_array().into_iter().flatten().filter_map(Value::as_u64).filter_map(|i| u32::try_from(i).ok()).collect();

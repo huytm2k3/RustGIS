@@ -896,6 +896,37 @@ pub struct Preview {
     pub more: bool,
 }
 
+/// Whether `sql` reads a KML or KMZ file with `ST_Read`, named as a text literal. The GDAL built
+/// into DuckDB's spatial extension may give only such a file's name and description, without
+/// saying that its ExtendedData fields were left out (#5517).
+pub fn reads_kml(sql: &str) -> bool {
+    let lower = sql.to_ascii_lowercase();
+    let part_of_a_name = |c: char| c.is_alphanumeric() || c == '_';
+    lower.match_indices("st_read").any(|(at, name)| {
+        let (before, after) = lower.split_at(at);
+        if before.chars().next_back().is_some_and(part_of_a_name) {
+            return false;
+        }
+        let Some(literal) =
+            after.strip_prefix(name).and_then(|a| a.trim_start().strip_prefix('(')).and_then(|a| a.trim_start().strip_prefix('\''))
+        else {
+            return false;
+        };
+        // A doubled quote is one quote inside the literal, not its end.
+        let mut chars = literal.chars().peekable();
+        let mut path = String::new();
+        while let Some(c) = chars.next() {
+            if c == '\'' && chars.next_if_eq(&'\'').is_none() {
+                break;
+            }
+            path.push(c);
+        }
+        // A web address may carry a query or fragment after the file's name.
+        let path = path.split(['?', '#']).next().unwrap_or_default();
+        path.ends_with(".kml") || path.ends_with(".kmz")
+    })
+}
+
 /// Checks a query before it runs: one statement, not empty, not too long.
 fn checked(sql: &str) -> Result<&str> {
     let sql = sql.trim().trim_end_matches(';').trim_end();
@@ -1346,6 +1377,27 @@ fn ours(name: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_kml_read_with_st_read_is_recognised() {
+        for sql in [
+            "SELECT * FROM ST_Read('big.kml')",
+            "select * from st_read ( 'C:/data/It''s here.KMZ', layer='a')",
+            "SELECT * FROM ST_Read('https://example.org/a.kml?v=2')",
+            "SELECT * FROM ST_Read('a.shp') UNION ALL SELECT * FROM ST_Read('b.kml')",
+        ] {
+            assert!(reads_kml(sql), "{sql}");
+        }
+        for sql in [
+            "SELECT * FROM ST_Read('big.gpkg')",
+            "SELECT * FROM ST_Read('big.kml.geojson')",
+            "SELECT * FROM ST_Read_Meta('big.kml')",
+            "SELECT * FROM my_st_read('big.kml')",
+            "SELECT 'big.kml' AS geom",
+        ] {
+            assert!(!reads_kml(sql), "{sql}");
+        }
+    }
 
     #[test]
     fn a_project_reads_own_passwords_reach_the_threads_it_starts() {
