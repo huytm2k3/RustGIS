@@ -3651,9 +3651,10 @@ fn radius_panel(app: &mut RustGisApp, ui: &Ui, rect: Rect) {
 fn selection_interact(app: &mut RustGisApp, ui: &Ui, resp: &egui::Response, rect: Rect) {
     let tool = app.session.tool;
     // While a shortcut is being captured, Escape cancels the capture, not the sketch. In a text box
-    // it is the box's (#5376).
+    // it is the box's (#5376), unless a drag is under way, which would otherwise select on release.
+    let dragging = app.map.drag.is_some_and(|(_, kind)| matches!(kind, DragKind::SelectLasso | DragKind::SelectRadius));
     if !app.ui.shortcut_editor.capturing()
-        && !crate::widgets::text_box_has_escape(ui.ctx())
+        && (dragging || !crate::widgets::text_box_has_escape(ui.ctx()))
         && ui.input(|i| i.key_pressed(egui::Key::Escape))
     {
         app.map.cancel_sketch();
@@ -8965,6 +8966,32 @@ mod tests {
         h.key_press(egui::Key::Escape);
         h.step();
         assert_eq!(h.state().map.sketch_len(), 0, "after a click on the map");
+    }
+
+    /// A drag under way keeps its Escape, whatever has the focus: letting go must select nothing.
+    #[test]
+    fn escape_drops_a_selection_drag_while_a_text_box_has_the_focus() {
+        use egui::accesskit::Role;
+        use egui_kittest::kittest::Queryable;
+        let mut h = selection_harness();
+        h.state_mut().run("tool.set", json!({"tool": "selectLasso"})).unwrap();
+        h.step();
+        let from = selection_screen(&h, [0., 0.]);
+        selection_pointer(&mut h, from, Some(true), egui::Modifiers::NONE);
+        for point in [[3., 0.], [3., 3.], [0., 3.]] {
+            let at = selection_screen(&h, point);
+            selection_pointer(&mut h, at, None, egui::Modifiers::NONE);
+        }
+        assert!(h.state().map.drag.is_some());
+        h.get_by_role_and_label(Role::TextInput, "Search the map").focus();
+        h.step();
+        h.key_press(egui::Key::Escape);
+        h.step();
+        assert!(h.state().map.drag.is_none(), "Escape drops the drag");
+        let at = selection_screen(&h, [0., 3.]);
+        selection_pointer(&mut h, at, Some(false), egui::Modifiers::NONE);
+        h.step();
+        assert!(selection_rows(&h).is_empty(), "{:?}", selection_rows(&h));
     }
 
     #[test]
