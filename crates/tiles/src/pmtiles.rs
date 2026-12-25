@@ -771,6 +771,7 @@ fn with_info_at_epoch(archive: &str, epoch: u64, f: Box<dyn FnOnce(Result<Arc<In
 /// Reads an archive's header, root directory and metadata, then answers whoever waits.
 fn load(archive: String, epoch: u64) {
     let a = archive.clone();
+    let asked_at = crate::mbtiles::epoch();
     read(
         &archive,
         0,
@@ -778,11 +779,11 @@ fn load(archive: String, epoch: u64) {
         Box::new(move |head| {
             let parsed = head.and_then(|b| parse_head(&b));
             match parsed {
-                Err(e) => finish(&a, Err(e), epoch),
+                Err(e) => finish(&a, Err(e), epoch, asked_at),
                 Ok((mut info, meta_at, meta_len)) => {
                     info.epoch = epoch;
                     if meta_len == 0 {
-                        finish(&a, Ok(info), epoch);
+                        finish(&a, Ok(info), epoch, asked_at);
                         return;
                     }
                     let a2 = a.clone();
@@ -792,7 +793,7 @@ fn load(archive: String, epoch: u64) {
                         meta_len,
                         Box::new(move |m| {
                             let result = m.and_then(|m| metadata(&mut info, m, meta_len)).map(|()| info);
-                            finish(&a2, result, epoch);
+                            finish(&a2, result, epoch, asked_at);
                         }),
                     );
                 }
@@ -802,8 +803,12 @@ fn load(archive: String, epoch: u64) {
 }
 
 /// Settles archive waiters with live results, forgetting dropped or retired reads.
-fn finish(archive: &str, r: Result<Info, String>, epoch: u64) {
+fn finish(archive: &str, mut r: Result<Info, String>, epoch: u64, asked_at: u64) {
     let still = crate::cache::current_still();
+    // Read with a login that has ended since ([`finish_leaf`] too).
+    if crate::cache::signed_out_since(asked_at) {
+        r = Err(crate::cache::DROPPED.into());
+    }
     let r = crate::cache::check_still(&still).and(r);
     let r = crate::logins::check(archive)
         .map_err(str::to_string)
@@ -959,18 +964,22 @@ fn find(archive: String, info: Arc<Info>, id: u64, dir: Arc<Vec<Entry>>, depth: 
         Some((None, false)) => return,
         Some((None, true)) => {}
     }
+    let asked_at = crate::mbtiles::epoch();
     read(
         &archive,
         at,
         e.length,
         Box::new(move |b| {
             let leaf = b.and_then(|b| info.internal.decode(b)).and_then(|b| parse_dir(&b)).map(Arc::new);
-            finish_leaf(key, leaf, epoch);
+            finish_leaf(key, leaf, epoch, asked_at);
         }),
     );
 }
 
-fn finish_leaf(key: (String, u64), leaf: Result<Arc<Vec<Entry>>, String>, epoch: u64) {
+fn finish_leaf(key: (String, u64), mut leaf: Result<Arc<Vec<Entry>>, String>, epoch: u64, asked_at: u64) {
+    if crate::cache::signed_out_since(asked_at) {
+        leaf = Err(crate::cache::DROPPED.into());
+    }
     let leaf = crate::cache::check_still(&crate::cache::current_still()).and(leaf);
     let waiting = crate::cache::if_archive_current(&key.0, epoch, || {
         let mut all = leaves().lock().unwrap_or_else(|e| e.into_inner());
@@ -1569,6 +1578,44 @@ pub(crate) mod tests {
         assert!(failures.is_empty(), "{failures:?}");
     }
 
+    /// A header or directory read under way at a sign-out was asked for with the login that
+    /// ended: what it answers isn't kept (#5701).
+    #[test]
+    fn a_header_or_directory_read_across_a_sign_out_is_not_kept() {
+        let _turn = crate::cache::turn();
+        let bytes = archive(&[(0, 0, 0, b"tile".to_vec())], 1, true, "{}");
+        let held = Arc::new(Mutex::new(Vec::<(String, Done)>::new()));
+        let hold = held.clone();
+        crate::cache::set_fetcher(move |url, done| hold.lock().unwrap().push((url, done)));
+        let answer = || loop {
+            let pending = std::mem::take(&mut *held.lock().unwrap());
+            if pending.is_empty() {
+                return;
+            }
+            for (url, done) in pending {
+                let (a, b) = crate::cache::split_range(&url).1.unwrap();
+                done(Ok(bytes[a as usize..((b + 1) as usize).min(bytes.len())].to_vec()));
+            }
+        };
+        for leaf in [false, true] {
+            let url = format!("https://signed-out-pmtiles.invalid/{leaf}.pmtiles");
+            if leaf {
+                assert!(info(&url).unwrap().is_none());
+                answer();
+            }
+            let (tx, rx) = std::sync::mpsc::channel();
+            fetch(&format!("pmtiles:0/0/0@{url}"), Box::new(move |r| tx.send(r).unwrap()));
+            crate::cache::sign_out();
+            answer();
+            assert!(rx.recv().unwrap().is_err(), "leaf={leaf}");
+            if leaf {
+                assert!(!leaves().lock().unwrap().keys().any(|k| k.0 == url), "the directory was kept");
+            } else {
+                assert!(!archives().lock().unwrap().contains_key(&url), "the header was kept");
+            }
+        }
+    }
+
     #[test]
     fn a_reload_before_metadata_admission_answers_the_old_caller() {
         let _turn = crate::cache::turn();
@@ -1610,8 +1657,8 @@ pub(crate) mod tests {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .insert(key.clone(), Leaf::Loading(vec![Box::new(move |result| leaf_tx.send(result.map(|leaf| leaf.len())).unwrap())]));
-        finish(source, Ok(old_info), old_epoch);
-        finish_leaf(key.clone(), Ok(Arc::new(Vec::new())), old_epoch);
+        finish(source, Ok(old_info), old_epoch, crate::mbtiles::epoch());
+        finish_leaf(key.clone(), Ok(Arc::new(Vec::new())), old_epoch, crate::mbtiles::epoch());
         assert!(matches!(rx.try_recv(), Err(std::sync::mpsc::TryRecvError::Empty)));
         assert!(matches!(leaf_rx.try_recv(), Err(std::sync::mpsc::TryRecvError::Empty)));
         // Global clears retain pending reads, so this regression is independent of other tests.
@@ -1620,8 +1667,8 @@ pub(crate) mod tests {
         let (mut current, _, _) = parse_head(&bytes).unwrap();
         current.set_metadata(serde_json::json!({"attribution": "fresh credits"}));
         let epoch = crate::cache::archive_epoch(source);
-        finish(source, Ok(current), epoch);
-        finish_leaf(key, Ok(Arc::new(vec![Entry { tile_id: 0, offset: 0, length: 1, run_length: 1 }])), epoch);
+        finish(source, Ok(current), epoch, crate::mbtiles::epoch());
+        finish_leaf(key, Ok(Arc::new(vec![Entry { tile_id: 0, offset: 0, length: 1, run_length: 1 }])), epoch, crate::mbtiles::epoch());
         assert_eq!(rx.recv().unwrap().unwrap(), "fresh credits");
         assert_eq!(leaf_rx.recv().unwrap().unwrap(), 1);
     }

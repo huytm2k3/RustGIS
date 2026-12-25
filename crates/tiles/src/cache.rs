@@ -1652,7 +1652,7 @@ pub fn sign_out() {
 
 /// Whether a read asked for at `asked_at` (an [`mbtiles::epoch`](crate::mbtiles::epoch)) began
 /// before the latest [`sign_out`].
-fn signed_out_since(asked_at: u64) -> bool {
+pub(crate) fn signed_out_since(asked_at: u64) -> bool {
     asked_at < SIGNED_OUT.load(Ordering::SeqCst)
 }
 
