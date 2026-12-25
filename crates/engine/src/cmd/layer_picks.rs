@@ -58,7 +58,7 @@ fn names(p: &Value, path: &str) -> Result<Vec<String>, String> {
     }
     let lower = path.to_ascii_lowercase();
     let any_case = lower.ends_with(".gpkg")
-        || rustgis_data::filegdb::is_geodatabase(Path::new(path))
+        || rustgis_data::filegdb::is_geodatabase(Path::new(&*super::layer::gdb_path(path)))
         || rustgis_data::source::duckdb::is_duckdb_name(&lower);
     let mut seen = std::collections::HashSet::new();
     // ASCII case only, as the readers compare: tables `Ä` and `ä` are two.
@@ -244,20 +244,40 @@ pub(crate) fn add(s: &mut Session, p: &Value, path: &str) -> CmdResult {
 mod tests {
     use super::*;
 
+    /// A folder of a test's own, holding `junk.gdb`, removed after it.
+    struct Dir(std::path::PathBuf);
+    impl Dir {
+        fn junk_geodatabase(name: &str) -> Dir {
+            let dir = Dir(std::env::temp_dir().join(format!("rustgis-picks-{name}-{}", std::process::id())));
+            let gdb = dir.0.join("junk.gdb");
+            std::fs::create_dir_all(&gdb).unwrap();
+            std::fs::write(gdb.join("a00000001.gdbtable"), "not a table").unwrap();
+            std::fs::write(gdb.join("a00000001.gdbtablx"), "not an index").unwrap();
+            dir
+        }
+    }
+    impl Drop for Dir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    /// A geodatabase named by one of its tables is the geodatabase, whose names ignore case.
+    #[test]
+    fn a_geodatabase_named_by_a_table_in_it_takes_its_names_as_the_folder_does() {
+        let dir = Dir::junk_geodatabase("table");
+        let folder = dir.0.join("junk.gdb");
+        for path in [folder.clone(), folder.join("a00000001.gdbtable")] {
+            let names = names(&json!({"layers": ["a", " A "]}), &path.display().to_string()).unwrap();
+            assert_eq!(names, ["a"], "{}", path.display());
+        }
+    }
+
     /// A geodatabase's layers are read on the read thread, not as the command adds them.
     #[test]
     fn a_geodatabases_layers_are_read_ahead() {
-        struct Dir(std::path::PathBuf);
-        impl Drop for Dir {
-            fn drop(&mut self) {
-                let _ = std::fs::remove_dir_all(&self.0);
-            }
-        }
-        let dir = Dir(std::env::temp_dir().join(format!("rustgis-picks-ahead-{}", std::process::id())));
+        let dir = Dir::junk_geodatabase("ahead");
         let gdb = dir.0.join("junk.gdb");
-        std::fs::create_dir_all(&gdb).unwrap();
-        std::fs::write(gdb.join("a00000001.gdbtable"), "not a table").unwrap();
-        std::fs::write(gdb.join("a00000001.gdbtablx"), "not an index").unwrap();
         let p = json!({"path": gdb.display().to_string(), "layers": ["a", "b"]});
         let ready = ahead(&p, true).unwrap().run_here().unwrap();
         let read = ready.value.downcast_ref::<PicksRead>().unwrap();

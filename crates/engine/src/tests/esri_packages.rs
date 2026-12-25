@@ -1050,7 +1050,7 @@ fn layers_for_a_file_that_is_not_a_package_are_refused() {
     let ahead = crate::cmd::reads::read_ahead(&mut s, "layer.addData", &p).unwrap();
     assert!(!ahead.reads(), "a non-package file given \"layers\" must not start a read-ahead");
     let error = s.run("layer.addData", &p).unwrap_err();
-    assert!(error.contains("add a layer of any other file with \"layer\""), "{error}");
+    assert!(error.contains("for any other file, add each layer with \"layer\""), "{error}");
     assert!(s.map().layers.is_empty());
 }
 
