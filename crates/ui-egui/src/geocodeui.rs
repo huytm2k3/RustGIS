@@ -120,12 +120,14 @@ pub fn poll(app: &mut RustGisApp, ctx: &egui::Context) {
     // Another project opened: its points have nowhere to go, so no more addresses are sent. A
     // request on the wire is waited out, as a cancelled run's.
     let opened = app.session.opened;
-    if let Some(job) = st.job.take_if(|job| job.from.opened() != opened) {
-        if let Some((_, slot)) = job.waiting {
+    if let Some(mut job) = st.job.take_if(|job| job.from.opened() != opened) {
+        if let Some((_, slot)) = job.waiting.take() {
             st.cancelled = Some(slot);
         }
+        report_lookups(app, &job);
         app.session.notify(tl!("Geocoding stopped: another project was opened, so no points were added"), true);
     }
+    let st = &mut app.ui.geocode;
     if let Some(slot) = &st.cancelled {
         if take(slot).is_none() {
             ctx.request_repaint_after(std::time::Duration::from_millis(100));
@@ -182,6 +184,23 @@ pub fn poll(app: &mut RustGisApp, ctx: &egui::Context) {
     }
     // Every answer is in: the layer.
     let Some(job) = st.job.take() else { return };
+    report_lookups(app, &job);
+    if job.found.is_empty() {
+        return;
+    }
+    if job.from.other_map(app) {
+        app.session.notify(tl!("Geocoding finished with another map in view, so no points were added"), true);
+        return;
+    }
+    let mut p = job.params;
+    p["places"] = Value::Object(job.found);
+    if app.run("layer.geocode", p).is_ok() {
+        app.map.invalidate();
+    }
+}
+
+/// What a run's answers lost, said as it ends, whether or not its points are added.
+fn report_lookups(app: &mut RustGisApp, job: &Job) {
     if job.skipped > 0 {
         app.session.say(rustgis_engine::data::loss::Note::loss(rustgis_engine::data::loss::LossCode::DroppedFeature, skipped(job.skipped)));
     }
@@ -195,26 +214,14 @@ pub fn poll(app: &mut RustGisApp, ctx: &egui::Context) {
         );
     }
     if job.failed > 0 {
-        let why = job.error.unwrap_or_default();
+        let why = job.error.as_deref().unwrap_or_default();
         app.session.notify(
             i18n::fmt(
                 "{n} addresses couldn't be looked up ({why}); run again later for them",
-                &[("n", &job.failed.to_string()), ("why", &why)],
+                &[("n", &job.failed.to_string()), ("why", why)],
             ),
             true,
         );
-    }
-    if job.found.is_empty() {
-        return;
-    }
-    if job.from.other_map(app) {
-        app.session.notify(tl!("Geocoding finished with another map in view, so no points were added"), true);
-        return;
-    }
-    let mut p = job.params;
-    p["places"] = Value::Object(job.found);
-    if app.run("layer.geocode", p).is_ok() {
-        app.map.invalidate();
     }
 }
 
@@ -559,11 +566,11 @@ mod tests {
                 next,
                 found: Map::new(),
                 waiting: Some(("A".into(), slot.clone())),
-                failed: 0,
+                failed: if switch == "project" { 1 } else { 0 },
                 in_a_row: 0,
                 error: None,
-                skipped: 0,
-                limited: 0,
+                skipped: if switch == "project" { 2 } else { 0 },
+                limited: if switch == "project" { 3 } else { 0 },
             });
             match switch {
                 "map" => app.session.project.active_map = 1,
@@ -591,7 +598,13 @@ mod tests {
                     assert_eq!(layers(&app), had);
                 }
                 _ => {
-                    assert_eq!(said, ["Geocoding stopped: another project was opened, so no points were added"]);
+                    assert_eq!(said.len(), 4, "{said:?}");
+                    assert_eq!(said[0], skipped(2));
+                    assert!(said[1].starts_with("3 additional geocoding candidates"), "{said:?}");
+                    assert!(said[2].starts_with("1 addresses couldn't be looked up"), "{said:?}");
+                    assert_eq!(said[3], "Geocoding stopped: another project was opened, so no points were added");
+                    let coded = app.session.notices_since(mark).iter().filter(|n| n.loss().is_some()).count();
+                    assert_eq!(coded, 1, "the skipped places carry their loss code");
                     assert_eq!(layers(&app), had);
                     assert!(app.ui.geocode.cancelled.is_some(), "the request on the wire is waited out");
                 }

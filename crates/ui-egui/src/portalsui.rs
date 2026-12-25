@@ -620,6 +620,13 @@ mod tests {
     fn a_download_is_not_added_to_another_project_or_map() {
         let osm = br#"{"elements":[{"type":"node","id":1,"lat":46.2,"lon":8.2,"tags":{"amenity":"cafe"}}]}"#;
         let town = br#"{"type":"FeatureCollection","features":[{"type":"Feature","properties":{"shapeName":"A"},"geometry":{"type":"Polygon","coordinates":[[[8,46],[9,46],[9,47],[8,46]]]}}]}"#;
+        // The description's case goes on to ask for its boundaries: answered here, not by the network.
+        let _turn = crate::fetching::turn();
+        cache::set_fetcher_with_origin(move |url, ceiling, done, _| {
+            let clean = cache::split_download_limit(&url).0.to_string();
+            let origin = Origin::with_observed_reach(&clean, Reach::Public.narrow(ceiling)).unwrap();
+            done(Ok(cache::Fetched { validators: Default::default(), bytes: b"{}".to_vec(), origin }));
+        });
         let meta = br#"{"boundaryISO":"CHE","boundaryName":"Switzerland","boundaryType":"ADM1","gjDownloadURL":"https://boundaries.example/che.geojson"}"#;
         for kind in ["osm", "boundary", "meta"] {
             for switch in ["none", "map", "project"] {
