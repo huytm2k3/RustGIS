@@ -5854,8 +5854,13 @@ fn popup(app: &mut RustGisApp, ui: &mut Ui, rect: Rect) {
     // the next popup mustn't start from the last one's.
     let key = (&layer, &title, attrs.len());
     let mut drawn = None;
-    // In the windows' layer, not above it, so a dialog opened later covers it (#5850).
-    egui::Area::new(egui::Id::unique(("identify_popup", key))).fixed_pos(pos).order(egui::Order::Middle).show(ui.ctx(), |ui| {
+    // In the windows' layer, not above it, so a dialog covers it, whichever opened first (#5850).
+    let area = egui::Id::unique(("identify_popup", key));
+    let layer_id = egui::LayerId::new(egui::Order::Middle, area);
+    if app.dialogs.open.is_some() && !ui.ctx().memory(|m| m.areas().visible_last_frame(&layer_id)) {
+        app.dialogs.raise_in = 2;
+    }
+    egui::Area::new(area).fixed_pos(pos).order(egui::Order::Middle).show(ui.ctx(), |ui| {
         let frame = egui::Frame::NONE
             .fill(t.menu)
             .stroke(Stroke::new(1.0, t.border_strong))
@@ -8952,6 +8957,41 @@ mod tests {
                 h.step();
             }
         }
+    }
+
+    /// #5850, the other way round: a pop-up opened beside a dialog goes under it, and a click
+    /// on the pop-up still brings it forward.
+    #[test]
+    fn a_pop_up_opened_while_a_dialog_is_up_goes_under_it() {
+        use egui_kittest::kittest::Queryable;
+        let mut h = selection_harness();
+        let dialog = egui::Id::unique(("dialog", "goToXY"));
+        h.state_mut().dialogs.open = Some("goToXY");
+        for _ in 0..4 {
+            h.step();
+        }
+        h.state_mut().run("ui.identify", json!({"lon": 2.0, "lat": 2.0})).unwrap();
+        for _ in 0..6 {
+            h.step();
+        }
+        let close = h.get_all_by_label("×").map(|n| n.rect().center()).collect::<Vec<_>>();
+        let areas = |h: &egui_kittest::Harness<'_, RustGisApp>, id| h.ctx.memory(|m| m.area_rect(id)).expect("shown");
+        let pop_up = close
+            .iter()
+            .filter_map(|at| h.ctx.layer_id_at(*at))
+            .find(|l| l.id != dialog)
+            .expect("the pop-up's close button clear of the dialog");
+        let both = areas(&h, pop_up.id).intersect(areas(&h, dialog));
+        assert!(both.is_positive(), "they overlap");
+        assert_eq!(h.ctx.layer_id_at(both.center()).map(|l| l.id), Some(dialog));
+        // A click on a part of the pop-up the dialog doesn't cover.
+        let rect = areas(&h, pop_up.id);
+        let clear = pos2(rect.center().x, rect.max.y - 4.0);
+        assert!(!areas(&h, dialog).contains(clear), "{clear:?}");
+        selection_pointer(&mut h, clear, Some(true), egui::Modifiers::NONE);
+        selection_pointer(&mut h, clear, Some(false), egui::Modifiers::NONE);
+        h.step();
+        assert_eq!(h.ctx.layer_id_at(both.center()), Some(pop_up), "clicked, it comes forward and stays");
     }
 
     #[test]

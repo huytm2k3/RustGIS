@@ -89,6 +89,9 @@ pub struct Dialogs {
     pub open: Option<&'static str>,
     /// The open dialog was asked for again: it comes to the front.
     pub(crate) forward: bool,
+    /// Frames until the open dialog is raised over a feature pop-up that appeared beside it: egui
+    /// keeps a new area on top through the frame it appears in (#5850).
+    pub(crate) raise_in: u8,
     pub layer: String,
     /// The standalone table Add Field and Calculate Field act on, when opened from its view: the
     /// project it is in ([`Session::opened`]) and its id, which another project may give again;
@@ -1389,6 +1392,11 @@ pub fn show(app: &mut RustGisApp, ctx: &egui::Context) {
             contents(ui);
         }
     });
+    if app.dialogs.raise_in > 0 {
+        app.dialogs.raise_in -= 1;
+        app.dialogs.forward |= app.dialogs.raise_in == 0;
+        ctx.request_repaint();
+    }
     let forward = std::mem::take(&mut app.dialogs.forward);
     // Where the table's window is inside the app (the browser), picking rows in it raises the
     // table over Add Field and Calculate Field, which work on those rows: raise them again only
