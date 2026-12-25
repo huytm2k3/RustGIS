@@ -9325,8 +9325,8 @@ Connection: close
         clear();
     }
 
-    /// Disconnecting an S3 connection, or replacing its login, forgets what was read with its
-    /// keys (#5701). An anonymous connection's end forgets nothing: what it read is public.
+    /// Starting, replacing or ending a signing S3 login forgets what was read before it (#5701).
+    /// An anonymous connection forgets nothing: it signs nothing.
     #[test]
     fn what_an_ended_s3_login_read_is_forgotten() {
         use crate::s3::{Connection, Credentials};
@@ -9342,7 +9342,9 @@ Connection: close
         let read = || store_from(url, Entry::Ready(Arc::new(Payload::Json(serde_json::json!({}))), 2, None), crate::address::Reach::Local);
         let (name, binding) = ("ended-login", "00000000000057a1");
 
+        read();
         crate::s3::connect(login(name, Some("FIRSTKEY"))).unwrap();
+        assert!(peek(url).is_none(), "read before the first login");
         read();
         crate::s3::connect(login(name, Some("FIRSTKEY"))).unwrap();
         assert!(peek(url).is_some(), "the same login again changes nothing");
@@ -9352,7 +9354,9 @@ Connection: close
         assert!(crate::s3::disconnect(name));
         assert!(peek(url).is_none(), "disconnected");
 
+        read();
         crate::s3::connect_saved(login(name, Some("FIRSTKEY")), binding, "c1").unwrap();
+        assert!(peek(url).is_none(), "read before a saved login");
         read();
         crate::s3::connect_saved(login(name, Some("OTHERKEY")), binding, "c1").unwrap();
         assert!(peek(url).is_none(), "a saved login with other keys");
@@ -9361,10 +9365,11 @@ Connection: close
         assert!(peek(url).is_none(), "a saved login under another name");
         assert!(crate::s3::disconnect("ended-login-renamed"));
 
-        crate::s3::connect(login(name, None)).unwrap();
         read();
+        crate::s3::connect(login(name, None)).unwrap();
+        assert!(peek(url).is_some(), "an anonymous connection starting");
         assert!(crate::s3::disconnect(name));
-        assert!(peek(url).is_some(), "an anonymous connection");
+        assert!(peek(url).is_some(), "an anonymous connection ending");
         clear();
     }
 

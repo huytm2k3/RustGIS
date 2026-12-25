@@ -91,10 +91,11 @@ impl Registry {
         self.connections.iter().filter(|c| !self.is_saved(&c.name))
     }
 
-    /// Whether the connection of this name signs its requests, and `next` doesn't replace it with
-    /// the same login: what was read with its keys is then to be forgotten ([`login_ended`]).
-    fn ends_login(&self, name: &str, next: Option<&Connection>) -> bool {
-        self.connections.iter().any(|c| c.name == name && c.credentials.is_some() && Some(c) != next)
+    /// Whether putting `next` (none to disconnect) under `name` starts, replaces or ends a login
+    /// that signs: what was read before is then to be forgotten ([`login_changed`]).
+    fn changes_login(&self, name: &str, next: Option<&Connection>) -> bool {
+        let old = self.connections.iter().find(|c| c.name == name);
+        old != next && [old, next].into_iter().flatten().any(|c| c.credentials.is_some())
     }
 
     fn drop_name(&mut self, name: &str) {
@@ -163,7 +164,7 @@ pub fn connect(c: Connection) -> Result<(), String> {
     if reg.connections.len() - replaced >= MAX_CONNECTIONS {
         return Err(format!("up to {MAX_CONNECTIONS} connections"));
     }
-    let ended = reg.ends_login(&c.name, Some(&c));
+    let changed = reg.changes_login(&c.name, Some(&c));
     // A saved connection's login replaced by an ordinary one of its name is no longer a saved
     // login: addresses bound to it find no connection until it logs in again.
     reg.drop_name(&c.name);
@@ -172,15 +173,15 @@ pub fn connect(c: Connection) -> Result<(), String> {
     granted().retain(|(n, _)| n != &c.name);
     reg.connections.push(c);
     drop(reg);
-    login_ended(ended);
+    login_changed(changed);
     Ok(())
 }
 
-/// Forgets what was read once a connection's login has ended: the cache is keyed by address, so
-/// it would answer the same addresses without asking with the new keys, or with none. Reads under
-/// way aren't kept either. Called without the registry's lock.
-fn login_ended(ended: bool) {
-    if ended {
+/// Forgets what was read before a signing login started, changed or ended: the cache is keyed by
+/// address, so it would answer the same addresses (a refusal too) without asking with the keys
+/// there are now. Reads under way aren't kept either. Called without the registry's lock.
+fn login_changed(changed: bool) {
+    if changed {
         crate::cache::sign_out();
     }
 }
@@ -230,12 +231,12 @@ pub fn connect_saved(c: Connection, binding: &str, id: &str) -> Result<(), Strin
         .filter(|s| reg.connections.iter().any(|o| o.name == s.name && o.endpoint == c.endpoint))
         .map(|s| s.grants.clone())
         .unwrap_or_default();
-    let mut ended = reg.ends_login(&c.name, Some(&c));
+    let mut changed = reg.changes_login(&c.name, Some(&c));
     reg.drop_name(&c.name);
     // This binding's earlier live connection, under another name (a renamed saved connection).
     let moved: Vec<String> = reg.saved.iter().filter(|s| s.binding == binding).map(|s| s.name.clone()).collect();
     for name in moved {
-        ended |= reg.ends_login(&name, None);
+        changed |= reg.changes_login(&name, None);
         reg.drop_name(&name);
         granted().retain(|(n, _)| *n != name);
     }
@@ -243,7 +244,7 @@ pub fn connect_saved(c: Connection, binding: &str, id: &str) -> Result<(), Strin
     reg.saved.push(Saved { binding: binding.to_string(), id: id.to_string(), name: c.name.clone(), grants: kept });
     reg.connections.push(c);
     drop(reg);
-    login_ended(ended);
+    login_changed(changed);
     Ok(())
 }
 
@@ -273,12 +274,12 @@ pub fn grant_saved(binding: &str, bucket: &str) -> Result<(), String> {
 pub fn disconnect(name: &str) -> bool {
     let mut reg = lock();
     let before = reg.connections.len();
-    let ended = reg.ends_login(name, None);
+    let changed = reg.changes_login(name, None);
     reg.drop_name(name);
     granted().retain(|(n, _)| n != name);
     let dropped = reg.connections.len() != before;
     drop(reg);
-    login_ended(ended);
+    login_changed(changed);
     dropped
 }
 
