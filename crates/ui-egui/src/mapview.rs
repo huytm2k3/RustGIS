@@ -126,6 +126,8 @@ pub struct Popup {
     since: web_time::Instant,
     pixel_read: Option<crate::Slot<Result<rustgis_engine::cmd::reads::Read, String>>>,
     pixel_control: std::sync::Arc<rustgis_engine::analysis::control::Control>,
+    /// The area it was last drawn in: another result is another area.
+    area: Option<egui::Id>,
 }
 
 /// Non-owning identity of a layer shown in an open Identify popup: `rows` is a `Weak` handle so
@@ -208,6 +210,7 @@ impl Popup {
             since: web_time::Instant::now(),
             pixel_read: None,
             pixel_control: rustgis_engine::analysis::control::Control::stoppable(),
+            area: None,
         }
     }
 
@@ -5861,9 +5864,22 @@ fn popup(app: &mut RustGisApp, ui: &mut Ui, rect: Rect) {
     let mut drawn = None;
     // In the windows' layer, not above it, so a dialog covers it, whichever opened first (#5850).
     let area = egui::Id::unique(("identify_popup", key));
-    let layer_id = egui::LayerId::new(egui::Order::Middle, area);
-    if app.dialogs.open.is_some() && !ui.ctx().memory(|m| m.areas().visible_last_frame(&layer_id)) {
-        app.dialogs.raise_in = 2;
+    let last = app.map.popup.as_mut().and_then(|p| p.area.replace(area));
+    if let Some(which) = app.dialogs.open {
+        let layer = |id| egui::LayerId::new(egui::Order::Middle, id);
+        // A new area goes on top of egui's windows. The dialog is raised over it unless it takes
+        // the place of one the user had brought over the dialog.
+        let new = !ui.ctx().memory(|m| m.areas().visible_last_frame(&layer(area)));
+        let was_over = last.filter(|last| *last != area).is_some_and(|last| {
+            let dialog = crate::dialogs::window_layer(which);
+            ui.ctx().memory(|m| {
+                let at = |l| m.layer_ids().position(|x| x == l);
+                at(layer(last)) > at(dialog)
+            })
+        });
+        if new && !was_over {
+            app.dialogs.raise_in = 2;
+        }
     }
     egui::Area::new(area).fixed_pos(pos).order(egui::Order::Middle).show(ui.ctx(), |ui| {
         let frame = egui::Frame::NONE
@@ -9086,6 +9102,36 @@ mod tests {
             let dialog = at(window).unwrap_or_else(|| panic!("{which}: no window"));
             assert!(pop_up.expect("the pop-up") < dialog, "{which}: {layers:?}");
         }
+    }
+
+    /// Stepping to another result makes another area of the same pop-up: it stays on the side of
+    /// the dialog the pop-up was on.
+    #[test]
+    fn a_pop_up_keeps_its_side_of_a_dialog_from_result_to_result() {
+        let mut h = selection_harness();
+        let dialog = egui::LayerId::new(egui::Order::Middle, egui::Id::unique(("dialog", "goToXY")));
+        h.state_mut().dialogs.open = Some("goToXY");
+        let result = |name: &str| json!({"layer": name, "attributes": {"name": name}});
+        let info = json!({"results": [result("One"), result("Two"), result("Three")]});
+        let (map, opened) = (h.state().session.project.active_map, h.state().session.opened);
+        h.state_mut().map.popup = Some(Popup::new(info, Coord::new(2.0, 2.0), map, opened));
+        // Whether the pop-up, showing result `index`, is over the dialog.
+        let over = |h: &mut egui_kittest::Harness<'_, RustGisApp>, index: usize, layer: &str| {
+            h.state_mut().map.popup.as_mut().unwrap().index = index;
+            for _ in 0..5 {
+                h.step();
+            }
+            let layers: Vec<_> = h.ctx.memory(|m| m.layer_ids().collect());
+            let shown = h.state().map.popup.as_ref().unwrap().area.expect("drawn");
+            let at = |id| layers.iter().position(|l| l.id == id).unwrap_or_else(|| panic!("{layer}: {layers:?}"));
+            at(shown) > at(dialog.id)
+        };
+        assert!(!over(&mut h, 0, "One"), "opened beside the dialog");
+        assert!(!over(&mut h, 1, "Two"), "still under it");
+        let shown = h.state().map.popup.as_ref().unwrap().area.unwrap();
+        h.ctx.move_to_top(egui::LayerId::new(egui::Order::Middle, shown));
+        h.step();
+        assert!(over(&mut h, 2, "Three"), "brought forward, it stays there");
     }
 
     #[test]

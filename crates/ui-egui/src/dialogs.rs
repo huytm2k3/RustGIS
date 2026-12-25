@@ -693,8 +693,20 @@ fn explorer_center(map: &rustgis_engine::map::Map) -> Option<(f64, f64)> {
     map.body().is_earth().then(|| map.to_lonlat(map.camera.center)).flatten().map(|c| (c.x, c.y))
 }
 
-/// Counts down [`Dialogs::raise_in`] and then raises the window of the dialog `which`, the ones
-/// with windows of their own too. (Reload Data is a modal, which is above the pop-up already.)
+/// The layer of the window of the dialog `which`, the ones with windows of their own too.
+/// (Reload Data is a modal, above the windows' layer: no layer of this name is shown for it.)
+pub(crate) fn window_layer(which: &'static str) -> egui::LayerId {
+    let window = match which {
+        "calculateGeometry" => egui::Id::unique("geometry_calculator_compact"),
+        "publicationWizard" => egui::Id::unique("publication_wizard"),
+        "repairSource" => egui::Id::unique("repair_source"),
+        "offlineConflicts" => egui::Id::unique("offline_conflicts"),
+        _ => egui::Id::unique(("dialog", which)),
+    };
+    egui::LayerId::new(egui::Order::Middle, window)
+}
+
+/// Counts down [`Dialogs::raise_in`] and then raises the window of the dialog `which`.
 fn raise_over_pop_up(app: &mut RustGisApp, ctx: &egui::Context, which: &'static str) {
     if app.dialogs.raise_in == 0 {
         return;
@@ -702,14 +714,7 @@ fn raise_over_pop_up(app: &mut RustGisApp, ctx: &egui::Context, which: &'static 
     app.dialogs.raise_in -= 1;
     ctx.request_repaint();
     if app.dialogs.raise_in == 0 {
-        let window = match which {
-            "calculateGeometry" => egui::Id::unique("geometry_calculator_compact"),
-            "publicationWizard" => egui::Id::unique("publication_wizard"),
-            "repairSource" => egui::Id::unique("repair_source"),
-            "offlineConflicts" => egui::Id::unique("offline_conflicts"),
-            _ => egui::Id::unique(("dialog", which)),
-        };
-        ctx.move_to_top(egui::LayerId::new(egui::Order::Middle, window));
+        ctx.move_to_top(window_layer(which));
     }
 }
 
