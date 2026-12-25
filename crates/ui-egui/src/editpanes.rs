@@ -463,7 +463,11 @@ fn set_subtypes(app: &mut RustGisApp) {
         let read = line.split_once('=').and_then(|(c, n)| Some((c.trim().parse::<i64>().ok()?, n.trim())));
         let Some((code, name)) = read else {
             // A pasted line can be any length; its start is enough to find it.
-            let shown: String = line.trim().chars().take(60).collect();
+            let mut chars = line.trim().chars();
+            let mut shown: String = chars.by_ref().take(60).collect();
+            if chars.next().is_some() {
+                shown.push('…');
+            }
             let said = crate::i18n::fmt("'{line}' isn't code=name with a whole number as the code", &[("line", &shown)]);
             app.forms.message = Some((said, true));
             return;
@@ -703,9 +707,7 @@ mod tests {
         h.run();
         h.get_by_label(button).click();
         h.run();
-        let mut app = RustGisApp::with_sample();
-        std::mem::swap(&mut app, h.state_mut());
-        app
+        h.into_state()
     }
 
     fn design_of(app: &RustGisApp) -> &rustgis_engine::map::design::Design {
@@ -740,6 +742,12 @@ mod tests {
             assert_eq!(app.forms.message, Some((said, true)));
             assert!(design_of(&app).subtypes.is_none());
         }
+        // A long line is shown cut, and says that it is.
+        let app = click("Set Subtypes", |app| {
+            (app.forms.subtype_field, app.forms.subtype_list) = ("pop_max".into(), "x".repeat(61));
+        });
+        let said = format!("'{}…' isn't code=name with a whole number as the code", "x".repeat(60));
+        assert_eq!(app.forms.message, Some((said, true)));
         let app = click("Set Subtypes", |app| {
             (app.forms.subtype_field, app.forms.subtype_list) = ("pop_max".into(), "1=Big\n\n 2 = Small \n".into());
         });
