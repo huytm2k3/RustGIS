@@ -1650,6 +1650,12 @@ pub fn sign_out() {
     clear();
 }
 
+/// A sign-out recorded and its clear not yet run: what a read landing between the two sees.
+#[cfg(test)]
+pub(crate) fn record_sign_out() {
+    SIGNED_OUT.fetch_max(crate::mbtiles::next_epoch(), Ordering::SeqCst);
+}
+
 /// Whether a read asked for at `asked_at` (an [`mbtiles::epoch`](crate::mbtiles::epoch)) began
 /// before the latest [`sign_out`].
 pub(crate) fn signed_out_since(asked_at: u64) -> bool {

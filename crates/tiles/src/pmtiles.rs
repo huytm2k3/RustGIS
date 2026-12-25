@@ -803,21 +803,23 @@ fn load(archive: String, epoch: u64) {
 }
 
 /// Settles archive waiters with live results, forgetting dropped or retired reads.
-fn finish(archive: &str, mut r: Result<Info, String>, epoch: u64, asked_at: u64) {
+fn finish(archive: &str, r: Result<Info, String>, epoch: u64, asked_at: u64) {
     let still = crate::cache::current_still();
-    // Read with a login that has ended since ([`finish_leaf`] too).
-    if crate::cache::signed_out_since(asked_at) {
-        r = Err(crate::cache::DROPPED.into());
-    }
     let r = crate::cache::check_still(&still).and(r);
-    let r = crate::logins::check(archive)
+    let mut r = crate::logins::check(archive)
         .map_err(str::to_string)
         .and(r)
         .map(Arc::new)
         .map_err(|e| if rustgis_data::login_address::is_wrapper(archive) { crate::logins::scrub_error(&e) } else { e });
-    let transient = r.as_ref().err().is_some_and(|e| !crate::cache::keep_failure(e, &still));
+    let mut transient = r.as_ref().err().is_some_and(|e| !crate::cache::keep_failure(e, &still));
     let (waiting, retry_at) = crate::cache::if_archive_current(archive, epoch, || {
         let mut all = archives().lock().unwrap_or_else(|e| e.into_inner());
+        // Read with a login that has ended since ([`finish_leaf`] too). Checked under the lock:
+        // the sign-out is recorded before its clear takes it.
+        if crate::cache::signed_out_since(asked_at) {
+            r = Err(crate::cache::DROPPED.into());
+            transient = true;
+        }
         let mut retry_at = None;
         let old = match &r {
             Ok(i) => all.insert(archive.to_string(), State::Ready(i.clone())),
@@ -976,13 +978,13 @@ fn find(archive: String, info: Arc<Info>, id: u64, dir: Arc<Vec<Entry>>, depth: 
     );
 }
 
-fn finish_leaf(key: (String, u64), mut leaf: Result<Arc<Vec<Entry>>, String>, epoch: u64, asked_at: u64) {
-    if crate::cache::signed_out_since(asked_at) {
-        leaf = Err(crate::cache::DROPPED.into());
-    }
-    let leaf = crate::cache::check_still(&crate::cache::current_still()).and(leaf);
+fn finish_leaf(key: (String, u64), leaf: Result<Arc<Vec<Entry>>, String>, epoch: u64, asked_at: u64) {
+    let mut leaf = crate::cache::check_still(&crate::cache::current_still()).and(leaf);
     let waiting = crate::cache::if_archive_current(&key.0, epoch, || {
         let mut all = leaves().lock().unwrap_or_else(|e| e.into_inner());
+        if crate::cache::signed_out_since(asked_at) {
+            leaf = Err(crate::cache::DROPPED.into());
+        }
         let old = match &leaf {
             Ok(leaf) => all.insert(key.clone(), Leaf::Ready(leaf.clone())),
             Err(_) => all.remove(&key),
@@ -1614,6 +1616,38 @@ pub(crate) mod tests {
                 assert!(!archives().lock().unwrap().contains_key(&url), "the header was kept");
             }
         }
+    }
+
+    /// A sign-out recorded while a completion waits for the cache is seen once it has the lock:
+    /// a check made before the lock would keep the old answer, past the clear (#5701).
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn a_sign_out_while_a_completion_waits_for_the_cache_is_seen() {
+        let _turn = crate::cache::turn();
+        let source = "/pmtiles-sign-out-at-the-lock.pmtiles";
+        let epoch = crate::cache::archive_epoch(source);
+        let bytes = archive(&[(0, 0, 0, vec![1])], 1, true, "{}");
+        let (info, _, _) = parse_head(&bytes).unwrap();
+        let key = (source.to_string(), HEAD);
+        let asked_at = crate::mbtiles::epoch();
+        let held = (archives().lock().unwrap(), leaves().lock().unwrap());
+        let header = std::thread::Builder::new().spawn(move || finish(source, Ok(info), epoch, asked_at)).unwrap();
+        // Let it reach the lock; were it slower, the test would pass without saying anything.
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        crate::cache::record_sign_out();
+        drop(held);
+        header.join().unwrap();
+        assert!(!archives().lock().unwrap().contains_key(source), "the header was kept");
+
+        let asked_at = crate::mbtiles::epoch();
+        let held = leaves().lock().unwrap();
+        let leaf_key = key.clone();
+        let leaf = std::thread::Builder::new().spawn(move || finish_leaf(leaf_key, Ok(Arc::new(Vec::new())), epoch, asked_at)).unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        crate::cache::record_sign_out();
+        drop(held);
+        leaf.join().unwrap();
+        assert!(!leaves().lock().unwrap().contains_key(&key), "the directory was kept");
     }
 
     #[test]
