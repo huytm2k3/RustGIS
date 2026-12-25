@@ -3651,10 +3651,11 @@ fn radius_panel(app: &mut RustGisApp, ui: &Ui, rect: Rect) {
 fn selection_interact(app: &mut RustGisApp, ui: &Ui, resp: &egui::Response, rect: Rect) {
     let tool = app.session.tool;
     // While a shortcut is being captured, Escape cancels the capture, not the sketch. In a text box
-    // it is the box's (#5376): egui may already have taken the focus from it in this pass.
-    let in_text_box = ui.ctx().text_edit_focused()
-        || crate::widgets::escaped_this_pass(ui.ctx()).is_some_and(|id| egui::text_edit::TextEditState::load(ui.ctx(), id).is_some());
-    if !app.ui.shortcut_editor.capturing() && !in_text_box && ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+    // it is the box's (#5376).
+    if !app.ui.shortcut_editor.capturing()
+        && !crate::widgets::text_box_has_escape(ui.ctx())
+        && ui.input(|i| i.key_pressed(egui::Key::Escape))
+    {
         app.map.cancel_sketch();
         return;
     }
@@ -8949,6 +8950,21 @@ mod tests {
         h.key_press(egui::Key::Escape);
         h.step();
         assert_eq!(h.state().map.sketch_len(), 0, "outside the box, Escape still drops the outline");
+
+        // A click on the map takes the focus from the box, so Escape is the map's again.
+        // That Escape also went back to Pan.
+        h.step();
+        h.state_mut().run("tool.set", json!({"tool": "selectPolygon"})).unwrap();
+        h.step();
+        selection_click(&mut h, [0., 0.]);
+        assert_eq!(h.state().map.sketch_len(), 1);
+        h.get_by_role_and_label(Role::TextInput, "Search the map").focus();
+        h.step();
+        selection_click(&mut h, [3., 0.]);
+        assert_eq!(h.state().map.sketch_len(), 2);
+        h.key_press(egui::Key::Escape);
+        h.step();
+        assert_eq!(h.state().map.sketch_len(), 0, "after a click on the map");
     }
 
     #[test]
