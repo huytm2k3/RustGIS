@@ -9,6 +9,7 @@ use rustgis_engine::render::rustgis_tiles::{
 use serde_json::{Map, Value, json};
 use web_time::Instant;
 
+use crate::portalsui::AskedIn;
 use crate::{RustGisApp, Slot, i18n};
 
 type Answer = Slot<Result<Vec<u8>, String>>;
@@ -33,6 +34,7 @@ pub struct State {
 
 /// A table's addresses being geocoded.
 struct Job {
+    from: AskedIn,
     g: Geocoder,
     /// `layer.geocode`'s parameters, given the answers when the last lands.
     params: Value,
@@ -115,6 +117,15 @@ pub fn poll(app: &mut RustGisApp, ctx: &egui::Context) {
             None => ctx.request_repaint_after(std::time::Duration::from_millis(100)),
         }
     }
+    // Another project opened: its points have nowhere to go, so no more addresses are sent. A
+    // request on the wire is waited out, as a cancelled run's.
+    let opened = app.session.opened;
+    if let Some(job) = st.job.take_if(|job| job.from.opened() != opened) {
+        if let Some((_, slot)) = job.waiting {
+            st.cancelled = Some(slot);
+        }
+        app.session.notify(tl!("Geocoding stopped: another project was opened, so no points were added"), true);
+    }
     if let Some(slot) = &st.cancelled {
         if take(slot).is_none() {
             ctx.request_repaint_after(std::time::Duration::from_millis(100));
@@ -194,6 +205,10 @@ pub fn poll(app: &mut RustGisApp, ctx: &egui::Context) {
         );
     }
     if job.found.is_empty() {
+        return;
+    }
+    if job.from.other_map(app) {
+        app.session.notify(tl!("Geocoding finished with another map in view, so no points were added"), true);
         return;
     }
     let mut p = job.params;
@@ -429,6 +444,7 @@ pub fn geocode(app: &mut RustGisApp, ui: &mut egui::Ui) -> bool {
         rustgis_engine::cmd::geocode::check_batch(&g, queue.len())?;
         app.session.notify(i18n::fmt("Geocoding {n} addresses…", &[("n", &queue.len().to_string())]), false);
         app.ui.geocode.job = Some(Job {
+            from: AskedIn::now(app),
             g,
             params,
             queue,
@@ -458,6 +474,7 @@ mod tests {
         let slot = Answer::default();
         app.ui.geocode.sent = Some(Instant::now() - std::time::Duration::from_secs(2));
         app.ui.geocode.job = Some(Job {
+            from: AskedIn::now(&app),
             g: Geocoder::new(Some("census"), None).unwrap(),
             params: json!({"provider":"census", "table":"addresses", "address":"address"}),
             queue: vec!["first".into(), "second".into()],
@@ -488,7 +505,9 @@ mod tests {
         let sent = h.state().ui.geocode.sent;
         // Restart before the cancelled download answers: even after its pacing interval,
         // a new batch must not put a second request on the wire.
+        let from = AskedIn::now(h.state());
         h.state_mut().ui.geocode.job = Some(Job {
+            from,
             g: Geocoder::new(Some("census"), Some("http://127.0.0.1:1")).unwrap(),
             params: json!({"provider":"census", "table":"addresses", "address":"address"}),
             queue: vec!["third".into()],
@@ -517,6 +536,67 @@ mod tests {
         assert_eq!(h.state().ui.geocode.sent, sent);
         assert!(h.state().session.map().layers.is_empty());
         assert!(h.state().session.notices.iter().any(|n| n.text.contains("Geocoding cancelled")));
+    }
+
+    /// A geocoding run adds its points to the project and map it was started on, or says why
+    /// not; another project opened stops it before its next address is sent (#5697).
+    #[test]
+    fn geocoding_is_not_added_to_another_project_or_map() {
+        for switch in ["none", "map", "project"] {
+            let mut app = RustGisApp::new(rustgis_engine::Session::new(rustgis_engine::Project::default()));
+            app.run("layer.addDataText", json!({"fileName":"addresses.csv", "text":"address\nA\nB\n"})).unwrap();
+            app.run("map.new", json!({"name": "Other"})).unwrap();
+            app.session.project.active_map = 0;
+            let p = json!({"matchedAddress":"A", "coordinates":{"x":-77.0,"y":38.0}});
+            let slot = Answer::default();
+            // The last answer is in, except where the project is replaced with one still to send.
+            let next = if switch == "project" { 1 } else { 2 };
+            app.ui.geocode.job = Some(Job {
+                from: AskedIn::now(&app),
+                g: Geocoder::new(Some("census"), Some("http://127.0.0.1:1")).unwrap(),
+                params: json!({"provider":"census", "table":"addresses", "address":"address"}),
+                queue: vec!["A".into(), "B".into()],
+                next,
+                found: Map::new(),
+                waiting: Some(("A".into(), slot.clone())),
+                failed: 0,
+                in_a_row: 0,
+                error: None,
+                skipped: 0,
+                limited: 0,
+            });
+            match switch {
+                "map" => app.session.project.active_map = 1,
+                "project" => {
+                    app.run("project.new", Value::Null).unwrap();
+                }
+                _ => {}
+            }
+            if switch != "project" {
+                *slot.lock().unwrap() = Some(Ok(serde_json::to_vec(&json!({"result":{"addressMatches":[p]}})).unwrap()));
+            }
+            let layers = |app: &RustGisApp| app.session.project.maps.iter().map(|m| m.layers.len()).sum::<usize>();
+            let had = layers(&app);
+            let mark = app.session.notice_mark();
+            poll(&mut app, &egui::Context::default());
+            let said: Vec<&str> = app.session.notices_since(mark).iter().map(|n| n.text.as_str()).collect();
+            assert!(app.ui.geocode.job.is_none(), "{switch}: {said:?}");
+            match switch {
+                "none" => {
+                    assert!(said.is_empty(), "{said:?}");
+                    assert_eq!(layers(&app), had + 1);
+                }
+                "map" => {
+                    assert_eq!(said, ["Geocoding finished with another map in view, so no points were added"]);
+                    assert_eq!(layers(&app), had);
+                }
+                _ => {
+                    assert_eq!(said, ["Geocoding stopped: another project was opened, so no points were added"]);
+                    assert_eq!(layers(&app), had);
+                    assert!(app.ui.geocode.cancelled.is_some(), "the request on the wire is waited out");
+                }
+            }
+        }
     }
 
     /// A Census search can return more candidates than requested. Report both the UI limit
@@ -553,6 +633,7 @@ mod tests {
             let slot = Answer::default();
             *slot.lock().unwrap() = Some(Ok(serde_json::to_vec(&json!({"result":{"addressMatches":vec![p;count]}})).unwrap()));
             app.ui.geocode.job = Some(Job {
+                from: AskedIn::now(&app),
                 g: Geocoder::new(Some("census"), None).unwrap(),
                 params: json!({"provider":"census", "table":"addresses", "address":"address"}),
                 queue: vec!["A".into()],
