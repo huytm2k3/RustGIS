@@ -442,6 +442,11 @@ fn set_domain(app: &mut RustGisApp) {
         let [min, max] = bounds;
         json!({"field": field, "min": min, "max": max})
     } else {
+        // The command takes one or the other, and would leave the range out without a word.
+        if bounds.iter().any(Option::is_some) {
+            app.forms.message = Some((tl!("give coded values, or min and max, not both").to_string(), true));
+            return;
+        }
         let coded: Vec<Value> = app
             .forms
             .coded
@@ -737,6 +742,16 @@ mod tests {
         });
         assert_eq!(app.forms.message, Some(("max must be a number".into(), true)));
         assert!(design_of(&app).domains.is_empty());
+        // Nor is one that can be read left unused: a domain is coded values or a range.
+        for (min, max) in [("0", ""), ("", "5"), ("0", "5")] {
+            let app = click("Set Domain", |app| {
+                (app.forms.field, app.forms.min, app.forms.max) = ("name".into(), min.into(), max.into());
+                app.forms.coded = "a=A".into();
+            });
+            let said = "give coded values, or min and max, not both";
+            assert_eq!(app.forms.message, Some((said.into(), true)), "{min:?} to {max:?}");
+            assert!(design_of(&app).domains.is_empty());
+        }
     }
 
     /// #5841: a line Set Subtypes can't read is named, and none of the lines is set.
