@@ -813,17 +813,18 @@ fn a_tab_held_for_a_box_does_not_give_the_keyboard_away() {
     assert_eq!(h.state().table.editing.as_ref().map(|e| e.typed.len()), Some(1));
 }
 
-/// A double-click on another cell before the box is drawn says what was typed for it.
+/// A double-click on another cell before the box is drawn says what was typed for it, and nothing
+/// when nothing was.
 #[test]
 fn text_for_a_box_replaced_before_it_shows_is_said() {
-    for standalone in [false, true] {
+    for (standalone, typed) in [(false, "typed"), (true, "typed"), (false, ""), (true, "")] {
         let (mut h, key) = shown(data(60), standalone);
         edit(&mut h, key, 0, 0);
         press(&mut h, Key::Escape);
         // A box for a row out of sight, as Tab leaves one until it is scrolled to.
         edit(&mut h, key, 50, 0);
         let e = h.state_mut().table.editing.as_mut().unwrap();
-        (e.focus, e.early, e.typed) = (true, Some(super::Early::All), vec![Event::Text("typed".into())]);
+        (e.focus, e.early, e.typed) = (true, Some(super::Early::All), vec![Event::Text(typed.into())]);
         let mark = h.state().session.notice_mark();
         let at = h.get_by_label("Bravo").rect().center();
         for down in [true, false, true, false] {
@@ -837,26 +838,52 @@ fn text_for_a_box_replaced_before_it_shows_is_said() {
         h.run_steps(6);
         assert_eq!(editing(&h, key), cell(1, 0, "Bravo"));
         let said = h.state().session.notices_since(mark);
-        assert_eq!(said.len(), 1, "{said:?}");
-        assert_eq!(said[0].text, "“typed” wasn't written: another cell was opened first.");
+        let expected = (!typed.is_empty()).then(|| format!("“{typed}” wasn't written: another cell was opened first."));
+        assert_eq!(said.iter().map(|n| n.text.clone()).collect::<Vec<_>>(), Vec::from_iter(expected));
     }
+}
+
+/// Escape with a menu open closes the menu, not the box still on its way.
+#[test]
+fn escape_closes_an_open_menu_rather_than_the_waiting_box() {
+    let (mut h, key) = tab_to_a_row_out_of_sight(false);
+    h.step();
+    egui::Popup::open_id(&h.ctx, egui::Id::unique("a menu"));
+    h.input_mut().events.push(pressed(Key::Escape, Modifiers::NONE));
+    h.run_steps(8);
+    assert!(!egui::Popup::is_any_open(&h.ctx));
+    assert_eq!(editing(&h, key), cell(0, 1, "note Alpha"));
+}
+
+/// A box waiting when the table closes says what was typed for it.
+#[test]
+fn text_for_a_box_closed_before_it_shows_is_said() {
+    let (mut h, _) = tab_to_a_row_out_of_sight(false);
+    let mark = h.state().session.notice_mark();
+    h.input_mut().events.push(Event::Text("kept".into()));
+    h.step();
+    h.state_mut().session.table_layer = None;
+    h.run_steps(4);
+    let said = h.state().session.notices_since(mark);
+    assert_eq!(said.iter().map(|n| n.text.as_str()).collect::<Vec<_>>(), ["“kept” wasn't written: its cell closed before its box showed."]);
 }
 
 /// A large paste with no next cell to go into is quoted only at its start, with its length.
 #[test]
 fn a_long_paste_with_no_next_cell_is_quoted_short() {
-    for (length, quoted) in [(60, None), (61, Some(61)), (100_000, Some(100_000))] {
+    for (length, quoted) in [(0, None), (60, None), (61, Some(61)), (100_000, Some(100_000))] {
         let (mut h, key) = shown(data(4), false);
         let mark = h.state().session.notice_mark();
         edit(&mut h, key, 0, 2);
         send(&mut h, vec![pressed(Key::Tab, Modifiers::NONE), Event::Paste("ữ".repeat(length))], true);
         let said = h.state().session.notices_since(mark);
-        assert_eq!(said.len(), 1);
-        let start = "ữ".repeat(60);
+        assert_eq!(said.len(), usize::from(length > 0), "{length}");
+        let Some(said) = said.first() else { continue };
+        let start = "ữ".repeat(length.min(60));
         let expected = match quoted {
             None => format!("“{start}” wasn't written: no next cell opened after Tab."),
             Some(n) => format!("“{start}…” ({n} characters) wasn't written: no next cell opened after Tab."),
         };
-        assert_eq!(said[0].text, expected);
+        assert_eq!(said.text, expected);
     }
 }
