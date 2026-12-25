@@ -945,6 +945,13 @@ pub(crate) fn hold_typing(app: &mut RustGisApp, ctx: &egui::Context, in_window: 
             e.waited += 1;
             (&mut e.typed, e.view, e.fid, e.col)
         }
+        // The box didn't show in time. The app gets the keys from here on, so what was kept isn't
+        // replayed should it show later: it would come after them.
+        (None, Some(e)) if e.focus && e.early.is_some() => {
+            let kept = std::mem::take(&mut e.typed);
+            notify_unwritten(app, &stranded_text(&kept), Unwritten::Late);
+            return;
+        }
         _ => return,
     };
     // Another box has the keyboard (the filter clicked): the typing is its. Focus still on the
@@ -1007,12 +1014,14 @@ fn stranded_text(events: &[egui::Event]) -> String {
 /// The most characters of unwritten text a notice quotes.
 const QUOTED: usize = 60;
 
-/// `text` as a notice quotes it: its start, when it is long (a large paste).
-fn quoted(text: &str) -> String {
-    match text.char_indices().nth(QUOTED) {
-        Some((cut, _)) => format!("{}…", text.get(..cut).unwrap_or_default()),
-        None => text.to_string(),
+/// `text` as a notice quotes it: only its start, when it is long (a large paste).
+fn shortened(text: &str) -> String {
+    let mut chars = text.chars();
+    let mut start: String = chars.by_ref().take(QUOTED).collect();
+    if chars.next().is_some() {
+        start.push('…');
     }
+    start
 }
 
 /// Why text typed for a cell wasn't written.
@@ -1024,6 +1033,8 @@ enum Unwritten {
     Replaced,
     /// Its box was closed before it was drawn (the table closed, another one shown).
     Closed,
+    /// Its box wasn't drawn within [`WAIT_FRAMES`].
+    Late,
 }
 
 /// Reports `text`, typed for a cell that has no box to take it.
@@ -1031,7 +1042,7 @@ fn notify_unwritten(app: &mut RustGisApp, text: &str, why: Unwritten) {
     if text.is_empty() {
         return;
     }
-    let (shown, count) = (quoted(text), text.chars().count());
+    let (shown, count) = (shortened(text), text.chars().count());
     let long = count > QUOTED;
     let count = count.to_string();
     let values = [("text", shown.as_str()), ("count", count.as_str())];
@@ -1043,6 +1054,8 @@ fn notify_unwritten(app: &mut RustGisApp, text: &str, why: Unwritten) {
         (Unwritten::Replaced, true) => fmt("“{text}” ({count} characters) wasn't written: another cell was opened first."),
         (Unwritten::Closed, false) => fmt("“{text}” wasn't written: its cell closed before its box showed."),
         (Unwritten::Closed, true) => fmt("“{text}” ({count} characters) wasn't written: its cell closed before its box showed."),
+        (Unwritten::Late, false) => fmt("“{text}” wasn't written: its box didn't show in time."),
+        (Unwritten::Late, true) => fmt("“{text}” ({count} characters) wasn't written: its box didn't show in time."),
     };
     app.session.notify(msg, true);
 }

@@ -759,17 +759,27 @@ fn a_row_re_sorted_again_before_its_box_shows_is_followed() {
     assert_eq!(editing(&h, key), cell(0, 1, "here"));
 }
 
-/// A box that never shows (its row filtered away) keeps the keyboard only a few frames.
+/// A box that never shows (its row filtered away) keeps the keyboard only a few frames. What was
+/// kept for it is said then, not replayed after the keys the app has had since.
 #[test]
 fn a_box_that_never_shows_gives_the_keyboard_back() {
     let (mut h, key) = tab_to_a_row_out_of_sight(false);
     h.step();
     h.state_mut().table.views.entry(key).or_default().filter = "nothing has this".into();
-    h.run_steps(usize::from(super::WAIT_FRAMES));
+    let mark = h.state().session.notice_mark();
+    h.input_mut().events.push(Event::Text("early".into()));
+    h.run_steps(usize::from(super::WAIT_FRAMES) + 2);
     h.input_mut().events.push(Event::Text("free".into()));
     h.step();
     let held = h.state().table.editing.as_ref().map(|e| super::stranded_text(&e.typed));
     assert_eq!(held.as_deref(), Some(""));
+    let said = h.state().session.notices_since(mark);
+    assert_eq!(said.iter().map(|n| n.text.as_str()).collect::<Vec<_>>(), ["“early” wasn't written: its box didn't show in time."]);
+    // Shown after all, it has the value and nothing late.
+    h.state_mut().table.views.entry(key).or_default().filter.clear();
+    h.state_mut().table.reveal = true;
+    h.run_steps(8);
+    assert_eq!(editing(&h, key), cell(0, 1, "note Alpha"));
 }
 
 /// A box re-armed by a re-sort waits afresh, however long earlier waits were.
