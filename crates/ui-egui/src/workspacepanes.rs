@@ -910,8 +910,7 @@ pub fn land_summary(app: &mut RustGisApp) -> bool {
         Ok(_) if !same_map && app.session.download_is_pending(id) => {
             app.session.download_failed(id);
             let said = tl!("The summary finished with another map in view, so it wasn't added").to_string();
-            let mark = app.session.notice_mark();
-            crate::panes::notify_failure_once(app, mark, &said);
+            app.session.notify(said.clone(), true);
             app.ws.message = Some((said, true));
         }
         // Added to the project it was run in: one opened meanwhile doesn't get it.
