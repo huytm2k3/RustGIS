@@ -802,6 +802,20 @@ fn load(archive: String, epoch: u64) {
     );
 }
 
+#[cfg(test)]
+thread_local! {
+    /// Records a sign-out at this thread's next [`lock_point`].
+    static SIGN_OUT_AT_LOCK: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Just before a completion takes the cache's lock: where a test puts a sign-out.
+fn lock_point() {
+    #[cfg(test)]
+    if SIGN_OUT_AT_LOCK.take() {
+        crate::cache::record_sign_out();
+    }
+}
+
 /// Settles archive waiters with live results, forgetting dropped or retired reads.
 fn finish(archive: &str, r: Result<Info, String>, epoch: u64, asked_at: u64) {
     let still = crate::cache::current_still();
@@ -813,6 +827,7 @@ fn finish(archive: &str, r: Result<Info, String>, epoch: u64, asked_at: u64) {
         .map_err(|e| if rustgis_data::login_address::is_wrapper(archive) { crate::logins::scrub_error(&e) } else { e });
     let mut transient = r.as_ref().err().is_some_and(|e| !crate::cache::keep_failure(e, &still));
     let (waiting, retry_at) = crate::cache::if_archive_current(archive, epoch, || {
+        lock_point();
         let mut all = archives().lock().unwrap_or_else(|e| e.into_inner());
         // Read with a login that has ended since ([`finish_leaf`] too). Checked under the lock:
         // the sign-out is recorded before its clear takes it.
@@ -981,6 +996,7 @@ fn find(archive: String, info: Arc<Info>, id: u64, dir: Arc<Vec<Entry>>, depth: 
 fn finish_leaf(key: (String, u64), leaf: Result<Arc<Vec<Entry>>, String>, epoch: u64, asked_at: u64) {
     let mut leaf = crate::cache::check_still(&crate::cache::current_still()).and(leaf);
     let waiting = crate::cache::if_archive_current(&key.0, epoch, || {
+        lock_point();
         let mut all = leaves().lock().unwrap_or_else(|e| e.into_inner());
         if crate::cache::signed_out_since(asked_at) {
             leaf = Err(crate::cache::DROPPED.into());
@@ -1618,35 +1634,21 @@ pub(crate) mod tests {
         }
     }
 
-    /// A sign-out recorded while a completion waits for the cache is seen once it has the lock:
-    /// a check made before the lock would keep the old answer, past the clear (#5701).
-    #[cfg(not(target_arch = "wasm32"))]
+    /// A sign-out recorded just before a completion takes the cache's lock is seen once it has
+    /// it: a check made any earlier would keep the old answer, past the clear (#5701).
     #[test]
-    fn a_sign_out_while_a_completion_waits_for_the_cache_is_seen() {
+    fn a_sign_out_as_a_completion_takes_the_cache_lock_is_seen() {
         let _turn = crate::cache::turn();
         let source = "/pmtiles-sign-out-at-the-lock.pmtiles";
         let epoch = crate::cache::archive_epoch(source);
         let bytes = archive(&[(0, 0, 0, vec![1])], 1, true, "{}");
         let (info, _, _) = parse_head(&bytes).unwrap();
         let key = (source.to_string(), HEAD);
-        let asked_at = crate::mbtiles::epoch();
-        let held = (archives().lock().unwrap(), leaves().lock().unwrap());
-        let header = std::thread::Builder::new().spawn(move || finish(source, Ok(info), epoch, asked_at)).unwrap();
-        // Let it reach the lock; were it slower, the test would pass without saying anything.
-        std::thread::sleep(std::time::Duration::from_millis(100)); // test-wait: nothing signals a thread blocked on a lock
-        crate::cache::record_sign_out();
-        drop(held);
-        header.join().unwrap();
+        SIGN_OUT_AT_LOCK.set(true);
+        finish(source, Ok(info), epoch, crate::mbtiles::epoch());
         assert!(!archives().lock().unwrap().contains_key(source), "the header was kept");
-
-        let asked_at = crate::mbtiles::epoch();
-        let held = leaves().lock().unwrap();
-        let leaf_key = key.clone();
-        let leaf = std::thread::Builder::new().spawn(move || finish_leaf(leaf_key, Ok(Arc::new(Vec::new())), epoch, asked_at)).unwrap();
-        std::thread::sleep(std::time::Duration::from_millis(100)); // test-wait: nothing signals a thread blocked on a lock
-        crate::cache::record_sign_out();
-        drop(held);
-        leaf.join().unwrap();
+        SIGN_OUT_AT_LOCK.set(true);
+        finish_leaf(key.clone(), Ok(Arc::new(Vec::new())), epoch, crate::mbtiles::epoch());
         assert!(!leaves().lock().unwrap().contains_key(&key), "the directory was kept");
     }
 
