@@ -328,6 +328,7 @@ fn save_edits(s: &mut Session, p: &Value) -> CmdResult {
         let not_utf8 = saved_rows.not_utf8;
         let unread_dates = saved_rows.unread_dates;
         let part_kept = saved_rows.part_kept;
+        let rows_written = (saved_rows.rows_added, saved_rows.rows_removed);
         let mut stored: std::collections::HashMap<_, _> = saved_rows.features.into_iter().map(|f| (f.as_row().id(), f)).collect();
         let versions = saved.versions.iter().copied().collect();
         let mut moved_zm = 0usize;
@@ -385,7 +386,7 @@ fn save_edits(s: &mut Session, p: &Value) -> CmdResult {
         }
         s.saved_over.retain(rustgis_map::source::Versions::held_elsewhere);
         s.saved_over.push(edit.versions);
-        reset_sources(s, path, table, Some((saved.inserted.len() as u64, saved.deleted as u64)));
+        reset_sources(s, path, table, Some(rows_written));
         let written = s.notice_mark();
         s.notify(
             format!(

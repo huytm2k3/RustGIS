@@ -56560,3 +56560,29 @@ fn save_edits_leaves_the_count_of_a_streamed_layer_of_another_table() {
     assert_eq!(s.map().layer_by_name("streamed").unwrap().feature_count(), Some(3));
     let _ = std::fs::remove_file(&path);
 }
+
+/// The count follows what the save did to the table, a row its trigger deleted included (#5796).
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn save_edits_counts_the_rows_a_trigger_removed() {
+    use rustgis_data::{Coord, Dataset, Geometry, GeometryType};
+    let path = std::env::temp_dir().join(format!("rustgis-5796-trigger-{}.gpkg", std::process::id()));
+    let _ = std::fs::remove_file(&path);
+    let mut ds = Dataset::new("sites", GeometryType::Point, Vec::new());
+    for x in [1.0, 2.0, 3.0] {
+        ds.push(Some(Geometry::Point(Coord::new(x, 1.0))), Vec::new());
+    }
+    rustgis_data::source::gpkg::write(&ds, &path).unwrap();
+    rusqlite::Connection::open(&path)
+        .unwrap()
+        .execute_batch("CREATE TRIGGER capped AFTER INSERT ON sites BEGIN DELETE FROM sites WHERE fid = 1; END;")
+        .unwrap();
+    let mut s = Session::new(Project::default());
+    s.run("layer.addData", &json!({"path": path.display().to_string(), "stream": true, "name": "streamed"})).unwrap();
+    s.run("gpkg.addLayer", &json!({"path": path.display().to_string(), "table": "sites", "name": "edited"})).unwrap();
+    s.map_mut().editing.settings.enabled = true;
+    s.run("edit.addFeature", &json!({"layer": "edited", "geometry": {"type": "Point", "coordinates": [4.0, 1.0]}})).unwrap();
+    s.run("gpkg.saveEdits", &json!({"layer": "edited"})).unwrap();
+    assert_eq!(s.map().layer_by_name("streamed").unwrap().feature_count(), Some(3));
+    let _ = std::fs::remove_file(&path);
+}

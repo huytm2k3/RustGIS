@@ -3505,6 +3505,7 @@ impl SourceLayer {
     /// name-based reader keeps their order, even after the layer's schema has changed.
     pub fn reopen(&mut self, fields: &[rustgis_data::Field]) -> Result<(), String> {
         self.handle = None;
+        self.conversion_info = None;
         self.opening = None;
         self.pending = None;
         self.clear_error();
