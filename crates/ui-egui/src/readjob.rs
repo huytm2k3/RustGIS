@@ -426,11 +426,17 @@ fn run_presented(
     // Load All asked again for a layer it is reading already.
     if command == "layer.loadAll"
         && let Some((instance, _)) = &layer
-        // (One whose map or project went never loads it: a new request waits behind it.)
-        && app.reads.job.iter().filter(|j| j.gone.is_none()).map(|j| &j.asked).chain(&app.reads.waiting)
-            .any(|a| a.command == command && a.layer == Some(*instance))
     {
-        return Ok(json!({"reading": instance}));
+        let recording = app.current_recording_gen();
+        // (One whose map or project went never loads it: a new request waits behind it.)
+        let under_way = app.reads.job.iter_mut().filter(|j| j.gone.is_none()).map(|j| &mut j.asked).chain(&mut app.reads.waiting);
+        if let Some(asked) = { under_way }.find(|a| a.command == command && a.layer == Some(*instance)) {
+            // Asked again while recording: the one load is that recording's step.
+            if recording.is_some() {
+                asked.recording = recording;
+            }
+            return Ok(json!({"reading": instance}));
+        }
     }
     let archive = matches!(command, "map.reloadTiles" | "map.repairTiles").then(|| reads::archive_target(&app.session, &p)).flatten();
     if let Some((i, _)) = &archive
@@ -2850,6 +2856,24 @@ mod tests {
         let steps = app.ws.recording.clone().unwrap();
         let step = steps.iter().find(|s| s.command == "layer.sizeBy").expect("recorded");
         assert_eq!(step.params["layer"], json!("towns"));
+    }
+
+    /// Load All asked again during a recording, while it is read already, is that recording's step.
+    #[test]
+    fn a_load_asked_again_while_recording_is_recorded() {
+        let mut app = RustGisApp::new(rustgis_engine::Session::new(rustgis_engine::Project::default()));
+        app.reads_off_frame = true;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("streamed.geojson");
+        std::fs::write(&path, r#"{"type":"FeatureCollection","features":[{"type":"Feature","properties":{},"geometry":{"type":"Point","coordinates":[8,47]}}]}"#)
+            .unwrap();
+        let id = app.run("layer.addData", json!({"path": path.display().to_string(), "stream": true})).unwrap()["layer"].clone();
+        run(&mut app, "layer.loadAll", json!({"layer": id})).unwrap();
+        app.run("ui.taskRecord", Value::Null).unwrap();
+        run(&mut app, "layer.loadAll", json!({"layer": id})).unwrap();
+        landed(&mut app, 60);
+        let steps = app.ws.recording.as_ref().unwrap();
+        assert_eq!(steps.iter().filter(|s| s.command == "layer.loadAll").count(), 1, "{steps:?}");
     }
 
     /// A read's step joins only the recording it was asked under: not one started while it was
