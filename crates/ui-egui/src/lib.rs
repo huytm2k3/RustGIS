@@ -6406,9 +6406,9 @@ impl RustGisApp {
         self.ws.recording = aside;
         if records && result.is_ok() {
             let text = if asked.is_some() {
-                tl!("{tool} finished after its task recording ended, so it was not added to the current recording.")
+                tl_raw!("{tool} finished after its task recording ended, so it was not added to the current recording.")
             } else {
-                tl!("{tool} was asked for before this recording started, so it was not added to it.")
+                tl_raw!("{tool} was asked for before this recording started, so it was not added to it.")
             };
             let tool = self.session.registry.get(id).map_or(tl_raw!("A read"), |c| c.label);
             self.session.notify(crate::i18n::fmt(text, &[("tool", tl_raw!(tool))]), false);
