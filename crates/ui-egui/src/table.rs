@@ -946,8 +946,10 @@ pub(crate) fn hold_typing(app: &mut RustGisApp, ctx: &egui::Context, in_window: 
             (&mut e.typed, e.view, e.fid, e.col)
         }
         // The box didn't show in time. The app gets the keys from here on, so what was kept isn't
-        // replayed should it show later: it would come after them.
+        // replayed later, after them, nor does the box take the focus from another: undrawn, it
+        // is closed as one scrolled out of view, what it holds kept.
         (None, Some(e)) if e.focus && e.early.is_some() => {
+            (e.focus, e.early) = (false, None);
             let kept = std::mem::take(&mut e.typed);
             notify_unwritten(app, &stranded_text(&kept), Unwritten::Late);
             return;

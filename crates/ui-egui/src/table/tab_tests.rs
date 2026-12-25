@@ -771,15 +771,39 @@ fn a_box_that_never_shows_gives_the_keyboard_back() {
     h.run_steps(usize::from(super::WAIT_FRAMES) + 2);
     h.input_mut().events.push(Event::Text("free".into()));
     h.step();
-    let held = h.state().table.editing.as_ref().map(|e| super::stranded_text(&e.typed));
-    assert_eq!(held.as_deref(), Some(""));
+    assert!(h.state().table.editing.is_none(), "it waits no more");
     let said = h.state().session.notices_since(mark);
     assert_eq!(said.iter().map(|n| n.text.as_str()).collect::<Vec<_>>(), ["“early” wasn't written: its box didn't show in time."]);
-    // Shown after all, it has the value and nothing late.
+    // Its row shown again, the keyboard stays with the box it is in.
+    let filter_box = h.get_all_by_role(egui::accesskit::Role::TextInput).find(|n| n.value().as_deref() == Some("nothing has this"));
+    filter_box.expect("the filter box").focus();
+    h.run_steps(2);
+    let focused = h.ctx.memory(|m| m.focused());
     h.state_mut().table.views.entry(key).or_default().filter.clear();
     h.state_mut().table.reveal = true;
     h.run_steps(8);
-    assert_eq!(editing(&h, key), cell(0, 1, "note Alpha"));
+    assert!(focused.is_some());
+    assert_eq!(h.ctx.memory(|m| m.focused()), focused);
+    assert_eq!(values(&h, key, 0), ["Alpha", "note Alpha", "1000"]);
+}
+
+/// A box moved with its row that never shows again keeps its draft, as one scrolled out of view.
+#[test]
+fn a_draft_whose_box_never_shows_again_is_kept() {
+    let (mut h, key) = shown(data(60), false);
+    h.state_mut().table.sort = vec![(2, true)];
+    h.run_steps(2);
+    h.get_by_label("note Alpha").click();
+    h.run_steps(3);
+    edit(&mut h, key, 0, 1);
+    h.state_mut().table.editing.as_mut().unwrap().text = "draft".into();
+    h.state_mut().table.sort = vec![(2, false)];
+    h.step();
+    assert!(h.state().table.editing.as_ref().is_some_and(|e| e.early.is_some()), "waiting");
+    h.state_mut().table.views.entry(key).or_default().filter = "nothing has this".into();
+    h.run_steps(usize::from(super::WAIT_FRAMES) + 2);
+    assert_eq!(editing(&h, key), None);
+    assert_eq!(values(&h, key, 0)[1], "draft");
 }
 
 /// A box re-armed by a re-sort waits afresh, however long earlier waits were.
