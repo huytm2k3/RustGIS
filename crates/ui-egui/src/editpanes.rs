@@ -429,15 +429,16 @@ pub fn editing(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens) {
 /// Set Domain: a bound that is typed but isn't a number is named, not sent as missing (#5841).
 fn set_domain(app: &mut RustGisApp) {
     let field = app.forms.field.clone();
-    let p = if app.forms.coded.trim().is_empty() {
-        let (lo, hi) = (app.forms.min.clone(), app.forms.max.clone());
-        let mut bounds = [None, None];
-        for (bound, (text, what)) in bounds.iter_mut().zip([(lo, "min"), (hi, "max")]) {
-            if !text.trim().is_empty() {
-                let Some(v) = number(app, &text, what) else { return };
-                *bound = Some(v);
-            }
+    // Read the bounds first: one that can't be read is named even beside coded values.
+    let (lo, hi) = (app.forms.min.clone(), app.forms.max.clone());
+    let mut bounds = [None, None];
+    for (bound, (text, what)) in bounds.iter_mut().zip([(lo, "min"), (hi, "max")]) {
+        if !text.trim().is_empty() {
+            let Some(v) = number(app, &text, what) else { return };
+            *bound = Some(v);
         }
+    }
+    let p = if app.forms.coded.trim().is_empty() {
         let [min, max] = bounds;
         json!({"field": field, "min": min, "max": max})
     } else {
@@ -729,6 +730,13 @@ mod tests {
         });
         assert_eq!(app.forms.message, None);
         assert_eq!(design_of(&app).domains.len(), 1);
+        // Coded values don't hide a bound that can't be read.
+        let app = click("Set Domain", |app| {
+            (app.forms.field, app.forms.max) = ("name".into(), "40,000,000".into());
+            app.forms.coded = "a=A".into();
+        });
+        assert_eq!(app.forms.message, Some(("max must be a number".into(), true)));
+        assert!(design_of(&app).domains.is_empty());
     }
 
     /// #5841: a line Set Subtypes can't read is named, and none of the lines is set.
