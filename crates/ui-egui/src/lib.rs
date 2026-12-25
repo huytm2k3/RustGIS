@@ -6393,16 +6393,16 @@ impl RustGisApp {
         &mut self,
         asked: Option<u64>,
         id: &str,
-        params: &Value,
-        land: impl FnOnce(&mut Self) -> Result<T, String>,
+        params: Value,
+        land: impl FnOnce(&mut Self, Value) -> Result<T, String>,
     ) -> Result<T, String> {
         // A project command records nothing, and may end the recording itself.
         if asked == self.current_recording_gen() || id.starts_with("project.") {
-            return land(self);
+            return land(self, params);
         }
-        let records = self.records_command(id, params);
+        let records = self.records_command(id, &params);
         let aside = self.ws.recording.take();
-        let result = land(self);
+        let result = land(self, params);
         self.ws.recording = aside;
         if records && result.is_ok() {
             let text = if asked.is_some() {

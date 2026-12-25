@@ -132,8 +132,7 @@ pub(crate) fn follow(app: &mut RustGisApp) -> bool {
     let mark = app.session.notice_mark();
     let result = match answer {
         Ok(read) => {
-            let params = pending.params.clone();
-            let result = app.land_for_recording(pending.recording, pending.command, &pending.params, |app| {
+            let result = app.land_for_recording(pending.recording, pending.command, pending.params.clone(), |app, params| {
                 app.run_read(pending.command, params, read, None, None, pending.layer)
             });
             if result.is_ok() {

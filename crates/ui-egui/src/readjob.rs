@@ -963,7 +963,7 @@ fn complete_here(app: &mut RustGisApp, asked: Asked, p: Value, done: Result<read
     let before = app.session.sources.changes();
     let was = app.session.opened;
     let file = added(&asked);
-    let r = app.land_for_recording(asked.recording, asked.command, &p.clone(), |app| {
+    let r = app.land_for_recording(asked.recording, asked.command, p, |app, p| {
         app.run_read(asked.command, p, read, asked.frame_map, file, asked.layer)
     });
     // What was asked for after the open (data dropped with it, data named after it on the command
