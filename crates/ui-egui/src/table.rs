@@ -1935,10 +1935,17 @@ fn contents(app: &mut RustGisApp, ui: &mut Ui, keys: Vec<egui::Key>, layer_id: O
                                     // The same text typed over itself leaves it as it was.
                                     let typing = ui.input(|i| {
                                         i.events.iter().any(|ev| {
-                                            matches!(
-                                                ev,
-                                                egui::Event::Text(_) | egui::Event::Paste(_) | egui::Event::Ime(egui::ImeEvent::Commit(_))
-                                            )
+                                            use egui::accesskit::Action::{ReplaceSelectedText, SetValue};
+                                            match ev {
+                                                egui::Event::Text(_)
+                                                | egui::Event::Paste(_)
+                                                | egui::Event::Ime(egui::ImeEvent::Commit(_)) => true,
+                                                // Text set by a screen reader or another assistive tool.
+                                                egui::Event::AccessKitActionRequest(r) => {
+                                                    matches!(r.action, SetValue | ReplaceSelectedText)
+                                                }
+                                                _ => false,
+                                            }
                                         })
                                     });
                                     let te = ui.add(
@@ -4747,7 +4754,8 @@ mod tests {
     /// it is written; left untouched, the saved value stays (#5681).
     #[test]
     fn a_retyped_value_is_written_over_one_saved_meanwhile() {
-        for retype in [true, false] {
+        // Typed, set by assistive technology, or left untouched.
+        for by in ["keys", "assistive", "none"] {
             let mut app = RustGisApp::new(rustgis_engine::Session::new(rustgis_engine::Project::default()));
             let added = app.run("layer.addDataText", json!({"fileName": "stale.csv", "text": "name,n\nold,1\n"})).unwrap();
             app.run("edit.enable", json!({"on": true})).unwrap();
@@ -4770,13 +4778,22 @@ mod tests {
             // The earlier edit of the cell lands while its box is open.
             h.state_mut().session.run("edit.setValue", &json!({"table": id, "row": 0, "field": "name", "value": "saved"})).unwrap();
             h.run_steps(2);
-            if retype {
+            if by == "keys" {
                 h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
                 h.run_steps(2);
                 h.event(egui::Event::Text("old".into()));
                 h.run_steps(2);
             }
-            if !retype {
+            if by == "assistive" {
+                h.event(egui::Event::AccessKitActionRequest(egui::accesskit::ActionRequest {
+                    action: egui::accesskit::Action::SetValue,
+                    target_tree: egui::accesskit::TreeId::ROOT,
+                    target_node: egui::Id::unique(("table_cell", ViewKey::Table(id), fid, 0usize)).accesskit_id(),
+                    data: Some(egui::accesskit::ActionData::Value("old".into())),
+                }));
+                h.run_steps(2);
+            }
+            if by == "none" {
                 // Keys that remove nothing type nothing.
                 for key in [egui::Key::End, egui::Key::Delete, egui::Key::Home, egui::Key::Backspace] {
                     h.key_press(key);
@@ -4786,7 +4803,7 @@ mod tests {
             h.key_press(egui::Key::Enter);
             h.run_steps(4);
             let data = &h.state().session.project.tables[0].dataset;
-            assert_eq!(data.value(0, 0).to_string(), if retype { "old" } else { "saved" }, "retype={retype}");
+            assert_eq!(data.value(0, 0).to_string(), if by == "none" { "saved" } else { "old" }, "by={by}");
         }
     }
 
