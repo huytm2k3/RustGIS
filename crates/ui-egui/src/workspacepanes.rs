@@ -910,8 +910,9 @@ pub fn land_summary(app: &mut RustGisApp) -> bool {
         Ok(_) if !same_map && app.session.download_is_pending(id) => {
             app.session.download_failed(id);
             let said = tl!("The summary finished with another map in view, so it wasn't added").to_string();
-            app.session.notify(said.clone(), true);
-            app.ws.message = Some((said, false));
+            let mark = app.session.notice_mark();
+            crate::panes::notify_failure_once(app, mark, &said);
+            app.ws.message = Some((said, true));
         }
         // Added to the project it was run in: one opened meanwhile doesn't get it.
         Ok((tif, lost)) => {
@@ -1802,55 +1803,65 @@ mod tests {
     }
 
     /// A summary over time that finishes with another map in view adds nothing to either map and
-    /// says so (#5699).
+    /// says so; one that finishes on its own map adds its layer (#5699).
     #[cfg(not(target_arch = "wasm32"))]
     #[test]
     fn a_summary_that_lands_on_another_map_is_not_added() {
         use egui_kittest::kittest::Queryable;
-        let (base, gate, _asked) = gated_store();
-        let set_gate = |open: bool| {
-            let (o, cv) = &*gate;
-            *o.lock().unwrap() = open;
-            cv.notify_all();
-        };
-        let mut app = RustGisApp::with_sample();
-        app.run("layer.addZarr", json!({"url": format!("{base}/air.zarr"), "variable": "t", "time": true, "name": "air"})).unwrap();
-        app.run("map.new", json!({"name": "Other"})).unwrap();
-        app.session.project.active_map = 0;
-        app.ws.series_layer = "air".into();
-        let layers = |app: &RustGisApp| app.session.project.maps.iter().map(|m| m.layers.len()).collect::<Vec<_>>();
-        let had = layers(&app);
-        // The layer's first step was read with the gate open; the summary's others wait.
-        set_gate(false);
-        let mut h = egui_kittest::Harness::builder().allow_missing_glyphs().with_size(egui::vec2(420.0, 600.0)).build_ui_state(
-            |ui, app: &mut RustGisApp| {
-                let t = crate::theme::Tokens::get(ui.ctx());
-                time_series(app, ui, &t);
-            },
-            app,
-        );
-        h.run_steps(2);
-        h.get_by_label("Summarise over time").click();
-        h.run_steps(2);
-        h.get_by_label("Summarise").click();
-        h.run_steps(1);
-        assert!(h.state().ws.reducing.is_some(), "{:?}", h.state().ws.message);
-        h.state_mut().session.project.active_map = 1;
-        let mark = h.state().session.notice_mark();
-        set_gate(true);
-        let end = std::time::Instant::now() + std::time::Duration::from_secs(60);
-        while h.state().ws.reducing.is_some() {
-            assert!(std::time::Instant::now() < end, "the summary never landed");
+        for switch in [true, false] {
+            let (base, gate, _asked) = gated_store();
+            let set_gate = |open: bool| {
+                let (o, cv) = &*gate;
+                *o.lock().unwrap() = open;
+                cv.notify_all();
+            };
+            let mut app = RustGisApp::with_sample();
+            app.run("layer.addZarr", json!({"url": format!("{base}/air.zarr"), "variable": "t", "time": true, "name": "air"})).unwrap();
+            app.run("map.new", json!({"name": "Other"})).unwrap();
+            app.session.project.active_map = 0;
+            app.ws.series_layer = "air".into();
+            let layers = |app: &RustGisApp| app.session.project.maps.iter().map(|m| m.layers.len()).collect::<Vec<_>>();
+            let had = layers(&app);
+            // The layer's first step was read with the gate open; the summary's others wait.
+            set_gate(false);
+            let mut h = egui_kittest::Harness::builder().allow_missing_glyphs().with_size(egui::vec2(420.0, 600.0)).build_ui_state(
+                |ui, app: &mut RustGisApp| {
+                    let t = crate::theme::Tokens::get(ui.ctx());
+                    time_series(app, ui, &t);
+                },
+                app,
+            );
+            h.run_steps(2);
+            h.get_by_label("Summarise over time").click();
+            h.run_steps(2);
+            h.get_by_label("Summarise").click();
             h.run_steps(1);
-            // As the app's frame does: on the other map the pane no longer draws the section.
-            land_summary(h.state_mut());
-            std::thread::sleep(std::time::Duration::from_millis(5)); // test-wait: polling for the summary to land
+            assert!(h.state().ws.reducing.is_some(), "{:?}", h.state().ws.message);
+            if switch {
+                h.state_mut().session.project.active_map = 1;
+            }
+            let mark = h.state().session.notice_mark();
+            set_gate(true);
+            let end = std::time::Instant::now() + std::time::Duration::from_secs(60);
+            while h.state().ws.reducing.is_some() {
+                assert!(std::time::Instant::now() < end, "the summary never landed");
+                h.run_steps(1);
+                // As the app's frame does: on the other map the pane no longer draws the section.
+                land_summary(h.state_mut());
+                std::thread::sleep(std::time::Duration::from_millis(5)); // test-wait: polling for the summary to land
+            }
+            let app = h.state();
+            let said = "The summary finished with another map in view, so it wasn't added";
+            let now: Vec<_> = app.session.notices_since(mark).iter().map(|n| n.text.as_str()).collect();
+            if switch {
+                assert_eq!(layers(app), had, "{now:?}");
+                assert_eq!(app.ws.message, Some((said.to_string(), true)));
+                assert_eq!(now, [said]);
+            } else {
+                assert_eq!(layers(app), [had[0] + 1, had[1]], "{now:?} {:?}", app.ws.message);
+                assert!(!now.contains(&said), "{now:?}");
+            }
         }
-        let app = h.state();
-        let said = "The summary finished with another map in view, so it wasn't added";
-        assert_eq!(layers(app), had);
-        assert_eq!(app.ws.message, Some((said.to_string(), false)));
-        assert_eq!(app.session.notices_since(mark).iter().map(|n| n.text.as_str()).collect::<Vec<_>>(), [said]);
     }
 
     /// The Time Series pane reads a point's series off the frame (opengeos/RustGIS#2282): while a
