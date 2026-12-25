@@ -693,12 +693,36 @@ fn explorer_center(map: &rustgis_engine::map::Map) -> Option<(f64, f64)> {
     map.body().is_earth().then(|| map.to_lonlat(map.camera.center)).flatten().map(|c| (c.x, c.y))
 }
 
+/// Counts down [`Dialogs::raise_in`] and then raises the window of the dialog `which`, the ones
+/// with windows of their own too. (Reload Data is a modal, which is above the pop-up already.)
+fn raise_over_pop_up(app: &mut RustGisApp, ctx: &egui::Context, which: &'static str) {
+    if app.dialogs.raise_in == 0 {
+        return;
+    }
+    app.dialogs.raise_in -= 1;
+    ctx.request_repaint();
+    if app.dialogs.raise_in == 0 {
+        let window = match which {
+            "calculateGeometry" => egui::Id::unique("geometry_calculator_compact"),
+            "publicationWizard" => egui::Id::unique("publication_wizard"),
+            "repairSource" => egui::Id::unique("repair_source"),
+            "offlineConflicts" => egui::Id::unique("offline_conflicts"),
+            _ => egui::Id::unique(("dialog", which)),
+        };
+        ctx.move_to_top(egui::LayerId::new(egui::Order::Middle, window));
+    }
+}
+
 /// Draws the active dialog and leaves it open on validation failure or a newly opened dialog.
 pub fn show(app: &mut RustGisApp, ctx: &egui::Context) {
     // From the app's first frame, so a dialog's first frame has the focus it began with.
     record_focus_at_pass_start(ctx);
     crate::crsexplorer::show_for(app, ctx, explorer_center(app.session.map()));
-    let Some(which) = app.dialogs.open else { return };
+    let Some(which) = app.dialogs.open else {
+        app.dialogs.raise_in = 0;
+        return;
+    };
+    raise_over_pop_up(app, ctx, which);
     if which == "calculateGeometry" {
         crate::geometrycalc::show(app, ctx);
         return;
@@ -1392,11 +1416,6 @@ pub fn show(app: &mut RustGisApp, ctx: &egui::Context) {
             contents(ui);
         }
     });
-    if app.dialogs.raise_in > 0 {
-        app.dialogs.raise_in -= 1;
-        app.dialogs.forward |= app.dialogs.raise_in == 0;
-        ctx.request_repaint();
-    }
     let forward = std::mem::take(&mut app.dialogs.forward);
     // Where the table's window is inside the app (the browser), picking rows in it raises the
     // table over Add Field and Calculate Field, which work on those rows: raise them again only

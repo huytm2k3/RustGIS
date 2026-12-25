@@ -9065,6 +9065,29 @@ mod tests {
         assert!(selection_rows(&h).is_empty(), "{:?}", selection_rows(&h));
     }
 
+    /// The dialogs with windows of their own are raised over a new pop-up too (#5850).
+    #[test]
+    fn a_pop_up_goes_under_the_dialogs_with_windows_of_their_own() {
+        for (which, window) in [("calculateGeometry", "geometry_calculator_compact"), ("publicationWizard", "publication_wizard")] {
+            let mut h = selection_harness();
+            let window = egui::Id::unique(window);
+            h.state_mut().run("ui.dialog", json!({"name": which})).unwrap();
+            for _ in 0..4 {
+                h.step();
+            }
+            assert_eq!(h.state().dialogs.open, Some(which), "{which} stays open");
+            h.state_mut().run("ui.identify", json!({"lon": 2.0, "lat": 2.0})).unwrap();
+            for _ in 0..6 {
+                h.step();
+            }
+            let layers: Vec<_> = h.ctx.memory(|m| m.layer_ids().collect());
+            let at = |id: egui::Id| layers.iter().position(|l| l.id == id);
+            let pop_up = layers.iter().rposition(|l| l.id == egui::Id::unique(("identify_popup", ("Points", "<Null>", 2usize))));
+            let dialog = at(window).unwrap_or_else(|| panic!("{which}: no window"));
+            assert!(pop_up.expect("the pop-up") < dialog, "{which}: {layers:?}");
+        }
+    }
+
     #[test]
     fn annotation_points_draw_select_reclassify_and_round_trip() {
         use egui_kittest::kittest::Queryable;
