@@ -252,6 +252,9 @@ pub(crate) fn editing(s: &Session, path: &std::path::Path, table: &str) -> Vec<S
 
 /// `gpkg.saveEdits`: writes the layer's pending inserts, updates and deletes to its table in one
 /// transaction, then says what the table didn't keep (dates in UTC or to the millisecond, fields without a column).
+///
+/// It runs on the UI thread. So does opening again each layer that reads the table in place, a step
+/// without a check: at most one count of the table's rows, as adding such a layer takes.
 fn save_edits(s: &mut Session, p: &Value) -> CmdResult {
     #[cfg(target_arch = "wasm32")]
     {
@@ -395,7 +398,8 @@ fn save_edits(s: &mut Session, p: &Value) -> CmdResult {
             false,
         );
         if !not_reopened.is_empty() {
-            s.notify(format!("{}: saved, but couldn't read {table} again for {}", edit.path, not_reopened.join(", ")), true);
+            let names = not_reopened.join(", ");
+            s.notify(format!("{}: saved, but couldn't read {table} again, so no rows show until Reload Data: {names}", edit.path), false);
         }
         if !saved.skipped_fields.is_empty() {
             // Their values aren't in the table: lost from the save.
