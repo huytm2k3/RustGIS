@@ -3650,8 +3650,13 @@ fn radius_panel(app: &mut RustGisApp, ui: &Ui, rect: Rect) {
 /// Clicks on the radius entry belong to its own area.
 fn selection_interact(app: &mut RustGisApp, ui: &Ui, resp: &egui::Response, rect: Rect) {
     let tool = app.session.tool;
-    // While a shortcut is being captured, Escape cancels the capture, not the sketch.
-    if !app.ui.shortcut_editor.capturing() && ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+    // While a shortcut is being captured, Escape cancels the capture, not the sketch. In a text box
+    // it is the box's (#5376), unless a drag is under way, which would otherwise select on release.
+    let dragging = app.map.drag.is_some_and(|(_, kind)| matches!(kind, DragKind::SelectLasso | DragKind::SelectRadius));
+    if !app.ui.shortcut_editor.capturing()
+        && (dragging || !crate::widgets::text_box_has_escape(ui.ctx()))
+        && ui.input(|i| i.key_pressed(egui::Key::Escape))
+    {
         app.map.cancel_sketch();
         return;
     }
@@ -8992,6 +8997,72 @@ mod tests {
         selection_pointer(&mut h, clear, Some(false), egui::Modifiers::NONE);
         h.step();
         assert_eq!(h.ctx.layer_id_at(both.center()), Some(pop_up), "clicked, it comes forward and stays");
+    }
+
+    /// #5376: Escape in a text box is the box's: the outline being drawn on the map stays.
+    #[test]
+    fn escape_in_a_text_box_leaves_the_outline_being_drawn() {
+        use egui::accesskit::Role;
+        use egui_kittest::kittest::Queryable;
+        let mut h = selection_harness();
+        h.state_mut().run("tool.set", json!({"tool": "selectPolygon"})).unwrap();
+        h.step();
+        for point in [[0., 0.], [3., 0.], [3., 3.]] {
+            selection_click(&mut h, point);
+        }
+        assert_eq!(h.state().map.sketch_len(), 3);
+        h.get_by_role_and_label(Role::TextInput, "Search the map").focus();
+        h.step();
+        h.event(egui::Event::Text("par".into()));
+        h.step();
+        h.key_press(egui::Key::Escape);
+        h.step();
+        assert_eq!(h.state().map.sketch_len(), 3, "the box's Escape");
+        h.step();
+        h.key_press(egui::Key::Escape);
+        h.step();
+        assert_eq!(h.state().map.sketch_len(), 0, "outside the box, Escape still drops the outline");
+
+        // A click on the map takes the focus from the box, so Escape is the map's again.
+        // That Escape also went back to Pan.
+        h.step();
+        h.state_mut().run("tool.set", json!({"tool": "selectPolygon"})).unwrap();
+        h.step();
+        selection_click(&mut h, [0., 0.]);
+        assert_eq!(h.state().map.sketch_len(), 1);
+        h.get_by_role_and_label(Role::TextInput, "Search the map").focus();
+        h.step();
+        selection_click(&mut h, [3., 0.]);
+        assert_eq!(h.state().map.sketch_len(), 2);
+        h.key_press(egui::Key::Escape);
+        h.step();
+        assert_eq!(h.state().map.sketch_len(), 0, "after a click on the map");
+    }
+
+    /// A drag under way keeps its Escape, whatever has the focus: letting go must select nothing.
+    #[test]
+    fn escape_drops_a_selection_drag_while_a_text_box_has_the_focus() {
+        use egui::accesskit::Role;
+        use egui_kittest::kittest::Queryable;
+        let mut h = selection_harness();
+        h.state_mut().run("tool.set", json!({"tool": "selectLasso"})).unwrap();
+        h.step();
+        let from = selection_screen(&h, [0., 0.]);
+        selection_pointer(&mut h, from, Some(true), egui::Modifiers::NONE);
+        for point in [[3., 0.], [3., 3.], [0., 3.]] {
+            let at = selection_screen(&h, point);
+            selection_pointer(&mut h, at, None, egui::Modifiers::NONE);
+        }
+        assert!(h.state().map.drag.is_some());
+        h.get_by_role_and_label(Role::TextInput, "Search the map").focus();
+        h.step();
+        h.key_press(egui::Key::Escape);
+        h.step();
+        assert!(h.state().map.drag.is_none(), "Escape drops the drag");
+        let at = selection_screen(&h, [0., 3.]);
+        selection_pointer(&mut h, at, Some(false), egui::Modifiers::NONE);
+        h.step();
+        assert!(selection_rows(&h).is_empty(), "{:?}", selection_rows(&h));
     }
 
     #[test]
