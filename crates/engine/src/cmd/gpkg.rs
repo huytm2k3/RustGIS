@@ -176,11 +176,12 @@ fn add_layer(s: &mut Session, p: &Value) -> CmdResult {
 }
 
 /// Makes every layer read in place from `table` of the GeoPackage at `path` (or from that file
-/// with no table named) read it again, in every map: its rows were written, or (with `reopen`)
-/// the table was made anew, so its fields and system are read again too. Returns how many read
+/// with no table named) read it again, in every map: its rows were written (`rows` inserted and
+/// deleted, which its count follows), or (with no `rows`) the table was made anew, so its fields
+/// and system are read again too. Returns how many read
 /// it again, and the layers that couldn't reopen it with why (each also keeps its error).
 /// Replacement notes are reported immediately, including for callers without a frame loop.
-pub(crate) fn reset_sources(s: &mut Session, path: &std::path::Path, table: &str, reopen: bool) -> (usize, Vec<String>) {
+pub(crate) fn reset_sources(s: &mut Session, path: &std::path::Path, table: &str, rows: Option<(u64, u64)>) -> (usize, Vec<String>) {
     let (mut n, mut failed) = (0, Vec::new());
     let mut notes = Vec::new();
     let canonical = std::fs::canonicalize(path).ok();
@@ -208,13 +209,12 @@ pub(crate) fn reset_sources(s: &mut Session, path: &std::path::Path, table: &str
                 && source.table.as_deref().is_none_or(|t| t.eq_ignore_ascii_case(table))
                 && source.path.as_deref().is_some_and(same_file)
             {
-                if !reopen {
-                    // Its rows were written: opened again, so what its opening counted and
-                    // measured, and what reading them said, is the file's as it is now.
-                    match source.reopen_written(&l.dataset.fields) {
-                        Ok(()) => n += 1,
-                        Err(e) => failed.push(format!("{} ({e})", l.name)),
-                    }
+                if let Some((inserted, deleted)) = rows {
+                    // Its rows were written: what reading them said may no longer hold.
+                    source.forget_read_notes();
+                    source.reset();
+                    source.count_written(inserted, deleted);
+                    n += 1;
                 } else {
                     let reopened = l.refresh_replaced_source();
                     if let Some(source) = &mut l.source {
@@ -252,9 +252,6 @@ pub(crate) fn editing(s: &Session, path: &std::path::Path, table: &str) -> Vec<S
 
 /// `gpkg.saveEdits`: writes the layer's pending inserts, updates and deletes to its table in one
 /// transaction, then says what the table didn't keep (dates in UTC or to the millisecond, fields without a column).
-///
-/// It runs on the UI thread. So does opening again each layer that reads the table in place, a step
-/// without a check: at most one count of the table's rows, as adding such a layer takes.
 fn save_edits(s: &mut Session, p: &Value) -> CmdResult {
     #[cfg(target_arch = "wasm32")]
     {
@@ -385,7 +382,7 @@ fn save_edits(s: &mut Session, p: &Value) -> CmdResult {
         }
         s.saved_over.retain(rustgis_map::source::Versions::held_elsewhere);
         s.saved_over.push(edit.versions);
-        let (_, not_reopened) = reset_sources(s, path, table, false);
+        reset_sources(s, path, table, Some((saved.inserted.len() as u64, saved.deleted as u64)));
         let written = s.notice_mark();
         s.notify(
             format!(
@@ -397,10 +394,6 @@ fn save_edits(s: &mut Session, p: &Value) -> CmdResult {
             ),
             false,
         );
-        if !not_reopened.is_empty() {
-            let names = not_reopened.join(", ");
-            s.notify(format!("{}: saved, but couldn't read {table} again, so no rows show until Reload Data: {names}", edit.path), false);
-        }
         if !saved.skipped_fields.is_empty() {
             // Their values aren't in the table: lost from the save.
             s.say(rustgis_data::loss::Note::loss(

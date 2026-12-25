@@ -3524,15 +3524,19 @@ impl SourceLayer {
         self.open_for_fields(fields)
     }
 
-    /// [`SourceLayer::reopen`] after RustGIS wrote the source's rows itself: its count is taken as
-    /// the source's own, so rows removed by that write aren't reported as lost (#5796).
-    pub fn reopen_written(&mut self, fields: &[rustgis_data::Field]) -> Result<(), String> {
-        self.saved_count_checked = true;
-        self.reopen(fields)?;
-        if let Some(count) = self.info().and_then(|i| i.count) {
-            self.saved_count = Some(count);
+    /// RustGIS wrote `inserted` new rows to the source's table and deleted `deleted`: its count
+    /// and the saved count follow, without opening it again. Rows others removed stay counted as
+    /// they were, so the next opening still reports them.
+    pub fn count_written(&mut self, inserted: u64, deleted: u64) {
+        let follow = |n: u64| n.saturating_add(inserted).saturating_sub(deleted);
+        self.saved_count = self.saved_count.map(follow);
+        if inserted == deleted {
+            return;
         }
-        Ok(())
+        if let Some(mut info) = self.info().filter(|i| i.count.is_some()).cloned() {
+            info.count = info.count.map(follow);
+            self.conversion_info = Some(info);
+        }
     }
 
     /// Leaves a read under way to the layer this one was copied from, which takes it when it

@@ -56522,6 +56522,11 @@ fn save_edits_recounts_a_streamed_layer_of_the_same_table() {
     // A reload afterwards has nothing missing to report.
     let mark = s.notice_mark();
     s.run("layer.reloadData", &json!({"layer": "streamed"})).unwrap();
-    assert!(!s.notices_since(mark).iter().any(|n| n.text.contains("fewer")), "{:?}", s.notices_since(mark));
+    assert!(!s.notices_since(mark).iter().any(|n| n.text.contains("before reloading")), "{:?}", s.notices_since(mark));
+    assert_eq!(count(&s, "streamed"), Some(2));
+    // An added row counts too.
+    s.run("edit.addFeature", &json!({"layer": "edited", "geometry": {"type": "Point", "coordinates": [4.0, 1.0]}})).unwrap();
+    s.run("gpkg.saveEdits", &json!({"layer": "edited"})).unwrap();
+    assert_eq!(count(&s, "streamed"), Some(3));
     let _ = std::fs::remove_file(&path);
 }
