@@ -148,6 +148,11 @@ pub(crate) fn ahead(p: &Value, preview: bool) -> Option<super::reads::ReadWork> 
 /// Add Data of the layers `"layers"` names: each added as `"layer"` adds it, the ones that fail
 /// said together. It fails, adding nothing, when none is added or when it is cancelled.
 pub(crate) fn add(s: &mut Session, p: &Value, path: &str) -> CmdResult {
+    // Each layer's add says which of the parameters it ignores: once for them all.
+    s.saying_once(|s| add_each(s, p, path))
+}
+
+fn add_each(s: &mut Session, p: &Value, path: &str) -> CmdResult {
     let PicksRead { members } = match super::reads::take::<PicksRead>(s, &key(p)) {
         Some(read) => read,
         None => PicksRead { members: members(p, path) },
@@ -167,6 +172,7 @@ pub(crate) fn add(s: &mut Session, p: &Value, path: &str) -> CmdResult {
         let began = s.project.active_map;
         // A layer that fails leaves nothing of itself behind, and is said below with the others,
         // not on its own.
+        let said_before = s.said_once.clone();
         let result = super::reads::placing(s, ready, |s| {
             s.savepoint(NAME, |s| {
                 let gdb = super::layer::gdb_path(path);
@@ -190,7 +196,11 @@ pub(crate) fn add(s: &mut Session, p: &Value, path: &str) -> CmdResult {
                 streamed |= result.get("streamed") == Some(&Value::Bool(true));
                 added.push(json!({"layer": layer, "result": result}));
             }
-            Err(e) => failed.push((layer, e)),
+            Err(e) => {
+                // Its notices went with it, so the next layer says its own.
+                s.said_once = said_before;
+                failed.push((layer, e));
+            }
         }
     }
     let said = |failed: &[(String, String)]| {

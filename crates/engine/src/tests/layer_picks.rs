@@ -435,3 +435,18 @@ fn layers_of_a_parquet_table_and_too_long_a_list_are_refused() {
     let error = s.run("layer.addData", &json!({"path": gpkg(&dir), "layers": names})).unwrap_err();
     assert!(error.contains("more than 10000"), "{error}");
 }
+
+#[test]
+fn a_parameter_ignored_for_every_layer_is_said_once() {
+    let dir = dir("picks-once");
+    let path = gpkg(&dir);
+    let mut s = session();
+    let said = |s: &Session, mark| s.notices_since(mark).iter().filter(|n| n.text.contains("scaled was ignored")).count();
+    let mark = s.notice_mark();
+    s.run("layer.addData", &json!({"path": path, "layers": ["a", "b", "c"], "scaled": true})).unwrap();
+    assert_eq!(said(&s, mark), 1, "{:?}", s.notices_since(mark));
+    // The next command says it again.
+    let mark = s.notice_mark();
+    s.run("layer.addData", &json!({"path": path, "layers": ["a", "b"], "scaled": true})).unwrap();
+    assert_eq!(said(&s, mark), 1);
+}
