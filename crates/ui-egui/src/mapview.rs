@@ -3650,8 +3650,11 @@ fn radius_panel(app: &mut RustGisApp, ui: &Ui, rect: Rect) {
 /// Clicks on the radius entry belong to its own area.
 fn selection_interact(app: &mut RustGisApp, ui: &Ui, resp: &egui::Response, rect: Rect) {
     let tool = app.session.tool;
-    // While a shortcut is being captured, Escape cancels the capture, not the sketch.
-    if !app.ui.shortcut_editor.capturing() && ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+    // While a shortcut is being captured, Escape cancels the capture, not the sketch. In a text box
+    // it is the box's (#5376): egui may already have taken the focus from it in this pass.
+    let in_text_box = ui.ctx().text_edit_focused()
+        || crate::widgets::escaped_this_pass(ui.ctx()).is_some_and(|id| egui::text_edit::TextEditState::load(ui.ctx(), id).is_some());
+    if !app.ui.shortcut_editor.capturing() && !in_text_box && ui.input(|i| i.key_pressed(egui::Key::Escape)) {
         app.map.cancel_sketch();
         return;
     }
@@ -8921,6 +8924,31 @@ mod tests {
 
     fn selection_rows(h: &egui_kittest::Harness<'_, RustGisApp>) -> Vec<usize> {
         h.state().session.map().layer_by_name("Points").unwrap().selection.clone()
+    }
+
+    /// #5376: Escape in a text box is the box's: the outline being drawn on the map stays.
+    #[test]
+    fn escape_in_a_text_box_leaves_the_outline_being_drawn() {
+        use egui::accesskit::Role;
+        use egui_kittest::kittest::Queryable;
+        let mut h = selection_harness();
+        h.state_mut().run("tool.set", json!({"tool": "selectPolygon"})).unwrap();
+        h.step();
+        for point in [[0., 0.], [3., 0.], [3., 3.]] {
+            selection_click(&mut h, point);
+        }
+        assert_eq!(h.state().map.sketch_len(), 3);
+        h.get_by_role_and_label(Role::TextInput, "Search the map").focus();
+        h.step();
+        h.event(egui::Event::Text("par".into()));
+        h.step();
+        h.key_press(egui::Key::Escape);
+        h.step();
+        assert_eq!(h.state().map.sketch_len(), 3, "the box's Escape");
+        h.step();
+        h.key_press(egui::Key::Escape);
+        h.step();
+        assert_eq!(h.state().map.sketch_len(), 0, "outside the box, Escape still drops the outline");
     }
 
     #[test]
