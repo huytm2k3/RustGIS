@@ -3524,6 +3524,17 @@ impl SourceLayer {
         self.open_for_fields(fields)
     }
 
+    /// [`SourceLayer::reopen`] after RustGIS wrote the source's rows itself: its count is taken as
+    /// the source's own, so rows removed by that write aren't reported as lost (#5796).
+    pub fn reopen_written(&mut self, fields: &[rustgis_data::Field]) -> Result<(), String> {
+        self.saved_count_checked = true;
+        self.reopen(fields)?;
+        if let Some(count) = self.info().and_then(|i| i.count) {
+            self.saved_count = Some(count);
+        }
+        Ok(())
+    }
+
     /// Leaves a read under way to the layer this one was copied from, which takes it when it
     /// lands: a copy drawn elsewhere (an export on a thread of its own) reads what it needs for
     /// itself. The two would otherwise share the read, and the one that didn't take it would wait

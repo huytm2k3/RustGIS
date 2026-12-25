@@ -209,10 +209,12 @@ pub(crate) fn reset_sources(s: &mut Session, path: &std::path::Path, table: &str
                 && source.path.as_deref().is_some_and(same_file)
             {
                 if !reopen {
-                    // Its rows were written: what reading them said may no longer hold.
-                    source.forget_read_notes();
-                    source.reset();
-                    n += 1;
+                    // Its rows were written: opened again, so what its opening counted and
+                    // measured, and what reading them said, is the file's as it is now.
+                    match source.reopen_written(&l.dataset.fields) {
+                        Ok(()) => n += 1,
+                        Err(e) => failed.push(format!("{} ({e})", l.name)),
+                    }
                 } else {
                     let reopened = l.refresh_replaced_source();
                     if let Some(source) = &mut l.source {
@@ -380,7 +382,7 @@ fn save_edits(s: &mut Session, p: &Value) -> CmdResult {
         }
         s.saved_over.retain(rustgis_map::source::Versions::held_elsewhere);
         s.saved_over.push(edit.versions);
-        reset_sources(s, path, table, false);
+        let (_, not_reopened) = reset_sources(s, path, table, false);
         let written = s.notice_mark();
         s.notify(
             format!(
@@ -392,6 +394,9 @@ fn save_edits(s: &mut Session, p: &Value) -> CmdResult {
             ),
             false,
         );
+        if !not_reopened.is_empty() {
+            s.notify(format!("{}: saved, but couldn't read {table} again for {}", edit.path, not_reopened.join(", ")), true);
+        }
         if !saved.skipped_fields.is_empty() {
             // Their values aren't in the table: lost from the save.
             s.say(rustgis_data::loss::Note::loss(
