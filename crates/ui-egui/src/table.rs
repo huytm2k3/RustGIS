@@ -1931,6 +1931,16 @@ fn contents(app: &mut RustGisApp, ui: &mut Ui, keys: Vec<egui::Key>, layer_id: O
                                     }
                                     // Tab is taken here, before the box and egui's own focus moving.
                                     let tab = ui.memory(|m| m.has_focus(id)).then(|| ui.input_mut(|i| take_tab(&mut i.events))).flatten();
+                                    let before = (!e.touched).then(|| e.text.clone());
+                                    // The same text typed over itself leaves it as it was.
+                                    let typing = ui.input(|i| {
+                                        i.events.iter().any(|ev| {
+                                            matches!(
+                                                ev,
+                                                egui::Event::Text(_) | egui::Event::Paste(_) | egui::Event::Ime(egui::ImeEvent::Commit(_))
+                                            )
+                                        })
+                                    });
                                     let te = ui.add(
                                         egui::TextEdit::singleline(&mut e.text)
                                             .id(id)
@@ -1939,7 +1949,9 @@ fn contents(app: &mut RustGisApp, ui: &mut Ui, keys: Vec<egui::Key>, layer_id: O
                                             .text_color(t.text)
                                             .desired_width(f32::INFINITY),
                                     );
-                                    e.touched |= te.changed();
+                                    // `changed` alone won't do: a Delete or Backspace with nothing
+                                    // to remove reports it too.
+                                    e.touched |= before.is_some_and(|before| before != e.text || (typing && te.changed()));
                                     if std::mem::take(&mut e.focus) {
                                         te.request_focus();
                                     }
@@ -4763,6 +4775,13 @@ mod tests {
                 h.run_steps(2);
                 h.event(egui::Event::Text("old".into()));
                 h.run_steps(2);
+            }
+            if !retype {
+                // Keys that remove nothing type nothing.
+                for key in [egui::Key::End, egui::Key::Delete, egui::Key::Home, egui::Key::Backspace] {
+                    h.key_press(key);
+                    h.run_steps(2);
+                }
             }
             h.key_press(egui::Key::Enter);
             h.run_steps(4);
