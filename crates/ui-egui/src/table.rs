@@ -1942,7 +1942,9 @@ fn contents(app: &mut RustGisApp, ui: &mut Ui, keys: Vec<egui::Key>, layer_id: O
                                                 | egui::Event::Ime(egui::ImeEvent::Commit(_)) => true,
                                                 // Text set by a screen reader or another assistive tool.
                                                 egui::Event::AccessKitActionRequest(r) => {
-                                                    matches!(r.action, SetValue | ReplaceSelectedText)
+                                                    r.target_node == id.accesskit_id()
+                                                        && r.target_tree == egui::accesskit::TreeId::ROOT
+                                                        && matches!(r.action, SetValue | ReplaceSelectedText)
                                                 }
                                                 _ => false,
                                             }
@@ -4796,7 +4798,16 @@ mod tests {
             if by == "none" {
                 // Keys that remove nothing type nothing.
                 for key in [egui::Key::End, egui::Key::Delete, egui::Key::Home, egui::Key::Backspace] {
-                    h.key_press(key);
+                    // Another widget's request in the same frame types nothing here.
+                    h.input_mut().events.extend([
+                        egui::Event::AccessKitActionRequest(egui::accesskit::ActionRequest {
+                            action: egui::accesskit::Action::SetValue,
+                            target_tree: egui::accesskit::TreeId::ROOT,
+                            target_node: egui::Id::unique("another widget").accesskit_id(),
+                            data: Some(egui::accesskit::ActionData::Value("x".into())),
+                        }),
+                        egui::Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers: Default::default() },
+                    ]);
                     h.run_steps(2);
                 }
             }
