@@ -159,6 +159,12 @@ pub fn poll(app: &mut RustGisApp, ctx: &egui::Context) {
         };
         let q = q.clone();
         read_answer(job, &q, r);
+        // A server refusing several in a row (a rate limit) stops the run. The same rule as the
+        // command's: three refusals before any answer, or five in a row.
+        if job.in_a_row >= 5 || (job.in_a_row >= 3 && job.found.is_empty()) {
+            job.failed += job.queue.len().saturating_sub(job.next);
+            job.next = job.queue.len();
+        }
         job.waiting = None;
     }
     if let Some(q) = job.queue.get(job.next) {
@@ -212,17 +218,11 @@ fn read_answer(job: &mut Job, q: &str, r: Result<Vec<u8>, String>) {
             job.found.insert(q.to_string(), place.map(|p| json!({"lon": p.lon, "lat": p.lat, "name": p.name})).unwrap_or(Value::Null));
             job.in_a_row = 0;
         }
-        // A failed request isn't "not found"; a server refusing several in a row (a rate
-        // limit) stops the run.
+        // A failed request isn't "not found".
         Err(e) => {
             job.failed += 1;
             job.in_a_row += 1;
             job.error = Some(lookup_error(q, &e));
-            // The same rule as the command's: three refusals before any answer, or five in a row.
-            if job.in_a_row >= 5 || (job.in_a_row >= 3 && job.found.is_empty()) {
-                job.failed += job.queue.len().saturating_sub(job.next);
-                job.next = job.queue.len();
-            }
         }
     }
 }
@@ -678,6 +678,38 @@ mod tests {
             ["Geocoding stopped: another project was opened, so no points were added (places found: 1, addresses not looked up: 0)"]
         );
         assert!(app.ui.geocode.cancelled.is_none(), "nothing is left to wait out");
+    }
+
+    /// Stopped by another project as a third refusal comes in: the addresses never sent are said
+    /// as not looked up, not as failed.
+    #[test]
+    fn a_stopped_geocoding_run_does_not_count_unsent_addresses_as_failed() {
+        let mut app = RustGisApp::new(rustgis_engine::Session::new(rustgis_engine::Project::default()));
+        let slot = Answer::default();
+        *slot.lock().unwrap() = Some(Err("offline".to_string()));
+        app.ui.geocode.job = Some(Job {
+            from: AskedIn::now(&app),
+            g: Geocoder::new(Some("census"), None).unwrap(),
+            params: json!({"provider":"census", "table":"addresses", "address":"address"}),
+            queue: ["A", "B", "C", "D", "E"].map(String::from).to_vec(),
+            next: 3,
+            found: Map::new(),
+            waiting: Some(("C".into(), slot)),
+            failed: 2,
+            in_a_row: 2,
+            error: None,
+            skipped: 0,
+            limited: 0,
+        });
+        app.run("project.new", Value::Null).unwrap();
+        let mark = app.session.notice_mark();
+        poll(&mut app, &egui::Context::default());
+        let said: Vec<&str> = app.session.notices_since(mark).iter().map(|n| n.text.as_str()).collect();
+        assert!(said[0].starts_with("3 addresses couldn't be looked up"), "{said:?}");
+        assert_eq!(
+            said[1],
+            "Geocoding stopped: another project was opened, so no points were added (places found: 0, addresses not looked up: 2)"
+        );
     }
 
     /// A Census search can return more candidates than requested. Report both the UI limit
