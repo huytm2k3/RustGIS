@@ -121,11 +121,20 @@ pub fn poll(app: &mut RustGisApp, ctx: &egui::Context) {
     // request on the wire is waited out, as a cancelled run's.
     let opened = app.session.opened;
     if let Some(mut job) = st.job.take_if(|job| job.from.opened() != opened) {
+        let on_the_wire = job.waiting.is_some();
         if let Some((_, slot)) = job.waiting.take() {
             st.cancelled = Some(slot);
         }
         report_lookups(app, &job);
-        app.session.notify(tl!("Geocoding stopped: another project was opened, so no points were added"), true);
+        // The request on the wire has no answer yet, so it counts among those not looked up.
+        let unanswered = job.queue.len().saturating_sub(job.next) + usize::from(on_the_wire);
+        app.session.notify(
+            i18n::fmt(
+                "Geocoding stopped: another project was opened, so no points were added (places found: {found}, addresses not looked up: {left})",
+                &[("found", &places_found(&job).to_string()), ("left", &unanswered.to_string())],
+            ),
+            true,
+        );
     }
     let st = &mut app.ui.geocode;
     if let Some(slot) = &st.cancelled {
@@ -189,7 +198,13 @@ pub fn poll(app: &mut RustGisApp, ctx: &egui::Context) {
         return;
     }
     if job.from.other_map(app) {
-        app.session.notify(tl!("Geocoding finished with another map in view, so no points were added"), true);
+        app.session.notify(
+            i18n::fmt(
+                "Geocoding finished with another map in view, so no points were added (places found: {found})",
+                &[("found", &places_found(&job).to_string())],
+            ),
+            true,
+        );
         return;
     }
     let mut p = job.params;
@@ -197,6 +212,11 @@ pub fn poll(app: &mut RustGisApp, ctx: &egui::Context) {
     if app.run("layer.geocode", p).is_ok() {
         app.map.invalidate();
     }
+}
+
+/// The addresses a place was found for so far.
+fn places_found(job: &Job) -> usize {
+    job.found.values().filter(|place| !place.is_null()).count()
 }
 
 /// What a run's answers lost, said as it ends, whether or not its points are added.
@@ -594,7 +614,7 @@ mod tests {
                     assert_eq!(layers(&app), had + 1);
                 }
                 "map" => {
-                    assert_eq!(said, ["Geocoding finished with another map in view, so no points were added"]);
+                    assert_eq!(said, ["Geocoding finished with another map in view, so no points were added (places found: 1)"]);
                     assert_eq!(layers(&app), had);
                 }
                 _ => {
@@ -602,7 +622,10 @@ mod tests {
                     assert_eq!(said[0], skipped(2));
                     assert!(said[1].starts_with("3 additional geocoding candidates"), "{said:?}");
                     assert!(said[2].starts_with("1 addresses couldn't be looked up"), "{said:?}");
-                    assert_eq!(said[3], "Geocoding stopped: another project was opened, so no points were added");
+                    assert_eq!(
+                        said[3],
+                        "Geocoding stopped: another project was opened, so no points were added (places found: 0, addresses not looked up: 2)"
+                    );
                     let coded = app.session.notices_since(mark).iter().filter(|n| n.loss().is_some()).count();
                     assert_eq!(coded, 1, "the skipped places carry their loss code");
                     assert_eq!(layers(&app), had);

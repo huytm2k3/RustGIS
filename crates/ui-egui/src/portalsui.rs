@@ -625,11 +625,11 @@ mod tests {
         cache::set_fetcher_with_origin(move |url, ceiling, done, _| {
             let clean = cache::split_download_limit(&url).0.to_string();
             let origin = Origin::with_observed_reach(&clean, Reach::Public.narrow(ceiling)).unwrap();
-            done(Ok(cache::Fetched { validators: Default::default(), bytes: b"{}".to_vec(), origin }));
+            done(Ok(cache::Fetched { validators: Default::default(), bytes: town.to_vec(), origin }));
         });
         let meta = br#"{"boundaryISO":"CHE","boundaryName":"Switzerland","boundaryType":"ADM1","gjDownloadURL":"https://boundaries.example/che.geojson"}"#;
         for kind in ["osm", "boundary", "meta"] {
-            for switch in ["none", "map", "project"] {
+            for switch in ["none", "map", "back", "project"] {
                 let mut app = RustGisApp::new(rustgis_engine::Session::new(rustgis_engine::Project::default()));
                 app.run("map.new", json!({"name": "Other"})).unwrap();
                 app.session.project.active_map = 0;
@@ -641,12 +641,16 @@ mod tests {
                 };
                 let answer = std::sync::Arc::new(std::sync::Mutex::new(Some(Ok((body.to_vec(), Reach::Public)))));
                 app.ui.portals.waiting = Some((asked, answer));
+                // "back" leaves for the other map and, for one answer, returns before it lands.
                 match switch {
-                    "map" => app.session.project.active_map = 1,
+                    "map" | "back" => app.session.project.active_map = 1,
                     "project" => {
                         app.run("project.new", Value::Null).unwrap();
                     }
                     _ => {}
+                }
+                if switch == "back" && kind != "meta" {
+                    app.session.project.active_map = 0;
                 }
                 let layers = |app: &RustGisApp| app.session.project.maps.iter().map(|m| m.layers.len()).sum::<usize>();
                 let had = layers(&app);
@@ -656,6 +660,8 @@ mod tests {
                 let dropped = match (kind, switch) {
                     (_, "project") => Some("The download finished after another project was opened, so it wasn't added"),
                     ("meta", _) | (_, "none") => None,
+                    // Switched back before anything landed.
+                    (_, "back") => None,
                     _ => Some("The download finished with another map in view, so it wasn't added"),
                 };
                 let case = format!("{kind} {switch}: {said:?} {:?}", app.ui.portals.error);
@@ -668,6 +674,17 @@ mod tests {
                     assert!(!said.iter().any(|s| s.contains("wasn't added")), "{case}");
                     if kind == "meta" {
                         assert!(matches!(app.ui.portals.waiting, Some((Asked::Boundary(..), _))), "{case}");
+                        // The boundaries land: added on their own map, switched back to or never
+                        // left, and dropped on the other.
+                        let away = app.session.project.active_map == 1;
+                        if away && switch == "back" {
+                            app.session.project.active_map = 0;
+                        }
+                        let mark = app.session.notice_mark();
+                        poll(&mut app, &egui::Context::default());
+                        let dropped = app.session.notices_since(mark).iter().any(|n| n.text.contains("wasn't added"));
+                        assert_eq!(dropped, switch == "map", "{case}");
+                        assert_eq!(layers(&app), had + usize::from(switch != "map"), "{case}");
                     } else {
                         assert_eq!(layers(&app), had + 1, "{case}");
                     }
