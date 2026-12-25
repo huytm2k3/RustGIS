@@ -9325,6 +9325,49 @@ Connection: close
         clear();
     }
 
+    /// Disconnecting an S3 connection, or replacing its login, forgets what was read with its
+    /// keys (#5701). An anonymous connection's end forgets nothing: what it read is public.
+    #[test]
+    fn what_an_ended_s3_login_read_is_forgotten() {
+        use crate::s3::{Connection, Credentials};
+        let _turn = turn();
+        let login = |name: &str, key: Option<&str>| Connection {
+            name: name.into(),
+            endpoint: None,
+            region: String::new(),
+            buckets: vec!["ended-login".into()],
+            credentials: key.map(|key| Credentials { access_key_id: key.into(), secret_access_key: "secret".into(), session_token: None }),
+        };
+        let url = "s3://ended-login/read.json";
+        let read = || store_from(url, Entry::Ready(Arc::new(Payload::Json(serde_json::json!({}))), 2, None), crate::address::Reach::Local);
+        let (name, binding) = ("ended-login", "00000000000057a1");
+
+        crate::s3::connect(login(name, Some("FIRSTKEY"))).unwrap();
+        read();
+        crate::s3::connect(login(name, Some("FIRSTKEY"))).unwrap();
+        assert!(peek(url).is_some(), "the same login again changes nothing");
+        crate::s3::connect(login(name, Some("OTHERKEY"))).unwrap();
+        assert!(peek(url).is_none(), "other keys");
+        read();
+        assert!(crate::s3::disconnect(name));
+        assert!(peek(url).is_none(), "disconnected");
+
+        crate::s3::connect_saved(login(name, Some("FIRSTKEY")), binding, "c1").unwrap();
+        read();
+        crate::s3::connect_saved(login(name, Some("OTHERKEY")), binding, "c1").unwrap();
+        assert!(peek(url).is_none(), "a saved login with other keys");
+        read();
+        crate::s3::connect_saved(login("ended-login-renamed", Some("OTHERKEY")), binding, "c1").unwrap();
+        assert!(peek(url).is_none(), "a saved login under another name");
+        assert!(crate::s3::disconnect("ended-login-renamed"));
+
+        crate::s3::connect(login(name, None)).unwrap();
+        read();
+        assert!(crate::s3::disconnect(name));
+        assert!(peek(url).is_some(), "an anonymous connection");
+        clear();
+    }
+
     /// A pending or dropped restricted fetch cannot blank a completed explicit layer.
     /// Forgetting a resource or clearing the cache removes both retained outcomes.
     #[test]
