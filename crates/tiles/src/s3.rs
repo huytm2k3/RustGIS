@@ -92,10 +92,11 @@ impl Registry {
     }
 
     /// Whether putting `next` (none to disconnect) under `name` starts, replaces or ends a login
-    /// that signs: what was read before is then to be forgotten ([`login_changed`]).
+    /// that signs, or an endpoint: what was read before is then to be forgotten
+    /// ([`login_changed`]).
     fn changes_login(&self, name: &str, next: Option<&Connection>) -> bool {
         let old = self.connections.iter().find(|c| c.name == name);
-        old != next && [old, next].into_iter().flatten().any(|c| c.credentials.is_some())
+        old != next && [old, next].into_iter().flatten().any(|c| c.credentials.is_some() || c.endpoint.is_some())
     }
 
     fn drop_name(&mut self, name: &str) {
@@ -177,9 +178,9 @@ pub fn connect(c: Connection) -> Result<(), String> {
     Ok(())
 }
 
-/// Forgets what was read before a signing login started, changed or ended: the cache is keyed by
-/// address, so it would answer the same addresses (a refusal too) without asking with the keys
-/// there are now. Reads under way aren't kept either. Called without the registry's lock.
+/// Forgets what was read before a signing login or an endpoint started, changed or ended: the
+/// cache is keyed by address, so it would answer the same addresses (a refusal too) without
+/// asking with the keys, or at the endpoint, there are now. Reads under way aren't kept either. Called without the registry's lock.
 fn login_changed(changed: bool) {
     if changed {
         crate::cache::sign_out();

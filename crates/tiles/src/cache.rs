@@ -1641,7 +1641,7 @@ pub fn clear() {
 }
 
 /// Forgets everything, as [`clear`], when a login the downloads use without a binding of their
-/// own (Earthdata, ArcGIS, Copernicus, Earth Engine) ends, or a sign-in may replace it. A read
+/// own (Earthdata, ArcGIS, Copernicus, Earth Engine, S3) or an S3 endpoint ends, or a sign-in may replace it. A read
 /// under way that answers after this is not kept either, as [`login_gone`] does for a service
 /// login.
 pub fn sign_out() {
@@ -9332,7 +9332,8 @@ Connection: close
     }
 
     /// Starting, replacing or ending a signing S3 login forgets what was read before it (#5701).
-    /// An anonymous connection forgets nothing: it signs nothing.
+    /// So does an anonymous one with its own endpoint, which says where an address is read from;
+    /// one without reads what no connection reads.
     #[test]
     fn what_an_ended_s3_login_read_is_forgotten() {
         use crate::s3::{Connection, Credentials};
@@ -9376,6 +9377,13 @@ Connection: close
         assert!(peek(url).is_some(), "an anonymous connection starting");
         assert!(crate::s3::disconnect(name));
         assert!(peek(url).is_some(), "an anonymous connection ending");
+
+        let elsewhere = Connection { endpoint: Some("http://127.0.0.1:9".into()), ..login(name, None) };
+        crate::s3::connect(elsewhere).unwrap();
+        assert!(peek(url).is_none(), "an anonymous endpoint starting");
+        read();
+        assert!(crate::s3::disconnect(name));
+        assert!(peek(url).is_none(), "an anonymous endpoint ending");
         clear();
     }
 
