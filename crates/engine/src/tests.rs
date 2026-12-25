@@ -56530,3 +56530,33 @@ fn save_edits_recounts_a_streamed_layer_of_the_same_table() {
     assert_eq!(count(&s, "streamed"), Some(3));
     let _ = std::fs::remove_file(&path);
 }
+
+/// A layer naming no table reads the file's first: a save to another one leaves its count, and a
+/// view that samples it counts what the save left (#5796).
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn save_edits_leaves_the_count_of_a_streamed_layer_of_another_table() {
+    use rustgis_data::{Coord, Dataset, Geometry, GeometryType};
+    let path = std::env::temp_dir().join(format!("rustgis-5796-two-{}.gpkg", std::process::id()));
+    let _ = std::fs::remove_file(&path);
+    let mut ds = Dataset::new("first", GeometryType::Point, Vec::new());
+    for x in [1.0, 2.0, 3.0] {
+        ds.push(Some(Geometry::Point(Coord::new(x, 1.0))), Vec::new());
+    }
+    rustgis_data::source::gpkg::write(&ds, &path).unwrap();
+    let second = rustgis_data::io::GpkgTable { mode: rustgis_data::io::GpkgMode::AddTable, name: Some("second".into()) };
+    rustgis_data::source::gpkg::write_table_in(&ds, &path, rustgis_data::raster::Crs::LonLat, &second).unwrap();
+    let mut s = Session::new(Project::default());
+    s.run("layer.addData", &json!({"path": path.display().to_string(), "stream": true, "name": "streamed"})).unwrap();
+    let streamed = s.map().layer_by_name("streamed").unwrap().id;
+    s.map_mut().layer_mut(streamed).unwrap().source.as_mut().unwrap().table = None;
+    s.run("gpkg.addLayer", &json!({"path": path.display().to_string(), "table": "second", "name": "edited"})).unwrap();
+    s.map_mut().editing.settings.enabled = true;
+    let edited = s.map().layer_by_name("edited").unwrap().id;
+    s.map_mut().layer_mut(edited).unwrap().selection = vec![0];
+    s.active_layer = Some(edited);
+    s.run("edit.delete", &json!({})).unwrap();
+    s.run("gpkg.saveEdits", &json!({"layer": "edited"})).unwrap();
+    assert_eq!(s.map().layer_by_name("streamed").unwrap().feature_count(), Some(3));
+    let _ = std::fs::remove_file(&path);
+}

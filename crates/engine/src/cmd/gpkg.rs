@@ -213,7 +213,10 @@ pub(crate) fn reset_sources(s: &mut Session, path: &std::path::Path, table: &str
                     // Its rows were written: what reading them said may no longer hold.
                     source.forget_read_notes();
                     source.reset();
-                    source.count_written(inserted, deleted);
+                    // One naming no table reads the file's first, which may be another one.
+                    if source.info().is_some_and(|i| i.name.eq_ignore_ascii_case(table)) {
+                        source.count_written(inserted, deleted);
+                    }
                     n += 1;
                 } else {
                     let reopened = l.refresh_replaced_source();

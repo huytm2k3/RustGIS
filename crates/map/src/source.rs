@@ -3383,7 +3383,7 @@ impl SourceLayer {
     pub fn query_sample(&self, query: &str, fields: &[rustgis_data::Field]) -> Option<(Option<u64>, usize, Option<Applied>)> {
         let h = self.handle.as_ref()?;
         let most = self.view_limit();
-        let count = h.info().count;
+        let count = self.info().and_then(|i| i.count);
         let query = Query { text: query.to_string(), fields: fields.to_vec(), env: Default::default() };
         let crowded = count.is_none_or(|c| c > most as u64) || self.sampled().is_some();
         (crowded && window::walked(h.as_ref(), &query).is_none()).then(|| (count, most, window::narrows(h.as_ref(), &query)))

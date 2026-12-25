@@ -8549,6 +8549,9 @@ mod tests {
             let mut src = source::SourceLayer::from_bytes("weeks.fgb", bytes.clone(), None, Box::new(Applies(handle, applies)));
             src.limit = 50;
             assert_eq!(src.query_sample("week = 1", &ds.fields), Some((Some(400), 50, applies)), "{applies:?}");
+            // Rows RustGIS wrote are counted here too, not only by the layer (#5796).
+            src.count_written(0, 1);
+            assert_eq!(src.query_sample("week = 1", &ds.fields), Some((Some(399), 50, applies)), "{applies:?}");
         }
     }
 
