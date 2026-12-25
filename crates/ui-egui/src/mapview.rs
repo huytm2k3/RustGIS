@@ -5854,7 +5854,8 @@ fn popup(app: &mut RustGisApp, ui: &mut Ui, rect: Rect) {
     // the next popup mustn't start from the last one's.
     let key = (&layer, &title, attrs.len());
     let mut drawn = None;
-    egui::Area::new(egui::Id::unique(("identify_popup", key))).fixed_pos(pos).order(egui::Order::Foreground).show(ui.ctx(), |ui| {
+    // In the windows' layer, not above it, so a dialog opened later covers it (#5850).
+    egui::Area::new(egui::Id::unique(("identify_popup", key))).fixed_pos(pos).order(egui::Order::Middle).show(ui.ctx(), |ui| {
         let frame = egui::Frame::NONE
             .fill(t.menu)
             .stroke(Stroke::new(1.0, t.border_strong))
@@ -8921,6 +8922,36 @@ mod tests {
 
     fn selection_rows(h: &egui_kittest::Harness<'_, RustGisApp>) -> Vec<usize> {
         h.state().session.map().layer_by_name("Points").unwrap().selection.clone()
+    }
+
+    /// #5850: a dialog opened after the feature pop-up is drawn over it.
+    #[test]
+    fn a_dialog_opened_after_the_pop_up_covers_it() {
+        use egui_kittest::kittest::Queryable;
+        let mut h = selection_harness();
+        let dialog = egui::Id::unique(("dialog", "goToXY"));
+        // Twice over, as a dialog opened before keeps its place among egui's windows.
+        for round in 0..2 {
+            h.state_mut().run("ui.identify", json!({"lon": 2.0, "lat": 2.0})).unwrap();
+            for _ in 0..4 {
+                h.step();
+            }
+            let close = h.get_by_label("×").rect().center();
+            let pop_up = h.ctx.layer_id_at(close).expect("the pop-up");
+            h.state_mut().dialogs.open = Some("goToXY");
+            for _ in 0..4 {
+                h.step();
+            }
+            let areas = |id| h.ctx.memory(|m| m.area_rect(id)).expect("shown");
+            let both = areas(pop_up.id).intersect(areas(dialog));
+            assert!(both.is_positive(), "round {round}: they overlap");
+            assert_eq!(h.ctx.layer_id_at(both.center()).map(|l| l.id), Some(dialog), "round {round}");
+            h.state_mut().dialogs.open = None;
+            h.state_mut().map.popup = None;
+            for _ in 0..4 {
+                h.step();
+            }
+        }
     }
 
     #[test]
