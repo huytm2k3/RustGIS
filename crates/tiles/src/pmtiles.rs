@@ -1633,7 +1633,7 @@ pub(crate) mod tests {
         let held = (archives().lock().unwrap(), leaves().lock().unwrap());
         let header = std::thread::Builder::new().spawn(move || finish(source, Ok(info), epoch, asked_at)).unwrap();
         // Let it reach the lock; were it slower, the test would pass without saying anything.
-        std::thread::sleep(std::time::Duration::from_millis(100));
+        std::thread::sleep(std::time::Duration::from_millis(100)); // test-wait: nothing signals a thread blocked on a lock
         crate::cache::record_sign_out();
         drop(held);
         header.join().unwrap();
@@ -1643,7 +1643,7 @@ pub(crate) mod tests {
         let held = leaves().lock().unwrap();
         let leaf_key = key.clone();
         let leaf = std::thread::Builder::new().spawn(move || finish_leaf(leaf_key, Ok(Arc::new(Vec::new())), epoch, asked_at)).unwrap();
-        std::thread::sleep(std::time::Duration::from_millis(100));
+        std::thread::sleep(std::time::Duration::from_millis(100)); // test-wait: nothing signals a thread blocked on a lock
         crate::cache::record_sign_out();
         drop(held);
         leaf.join().unwrap();
