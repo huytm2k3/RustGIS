@@ -428,8 +428,14 @@ fn run_presented(
         && let Some((instance, _)) = &layer
     {
         let recording = app.current_recording_gen();
-        // (One whose map or project went never loads it: a new request waits behind it.)
-        let under_way = app.reads.job.iter_mut().filter(|j| j.gone.is_none()).map(|j| &mut j.asked).chain(&mut app.reads.waiting);
+        // (One cancelled, or whose map or project went, never loads it: a new request waits.)
+        let under_way = app
+            .reads
+            .job
+            .iter_mut()
+            .filter(|j| j.gone.is_none() && !j.control.is_cancelled())
+            .map(|j| &mut j.asked)
+            .chain(&mut app.reads.waiting);
         if let Some(asked) = { under_way }.find(|a| a.command == command && a.layer == Some(*instance)) {
             // Asked again while recording: the one load is that recording's step.
             if recording.is_some() {
@@ -2874,6 +2880,23 @@ mod tests {
         landed(&mut app, 60);
         let steps = app.ws.recording.as_ref().unwrap();
         assert_eq!(steps.iter().filter(|s| s.command == "layer.loadAll").count(), 1, "{steps:?}");
+    }
+
+    /// Load All asked again after Cancel, before the cancelled read ends, isn't answered as if that
+    /// read would still load the layer.
+    #[test]
+    fn a_load_asked_again_after_cancel_is_not_joined_to_the_cancelled_one() {
+        let mut app = RustGisApp::new(rustgis_engine::Session::new(rustgis_engine::Project::default()));
+        app.reads_off_frame = true;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("streamed.geojson");
+        std::fs::write(&path, r#"{"type":"FeatureCollection","features":[{"type":"Feature","properties":{},"geometry":{"type":"Point","coordinates":[8,47]}}]}"#)
+            .unwrap();
+        let id = app.run("layer.addData", json!({"path": path.display().to_string(), "stream": true})).unwrap()["layer"].clone();
+        run(&mut app, "layer.loadAll", json!({"layer": id})).unwrap();
+        app.reads.job.as_ref().unwrap().control.cancel();
+        assert_eq!(run(&mut app, "layer.loadAll", json!({"layer": id})).unwrap()["waiting"], 1);
+        landed(&mut app, 60);
     }
 
     /// A read's step joins only the recording it was asked under: not one started while it was
