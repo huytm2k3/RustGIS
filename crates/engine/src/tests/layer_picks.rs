@@ -136,7 +136,14 @@ fn when_no_layer_is_added_the_command_fails_and_leaves_nothing() {
     let dir = dir("picks-none");
     let path = gpkg(&dir);
     let mut s = session();
+    let mark = s.notice_mark();
     let error = s.run("layer.addData", &json!({"path": path, "layers": ["x", "y"]})).unwrap_err();
+    // Said as a notice too: the chooser drops what the command returns.
+    let said: Vec<&str> = s.notices_since(mark).iter().map(|n| n.text.as_str()).collect();
+    assert_eq!(said, [error.as_str()]);
+    let mark = s.notice_mark();
+    assert!(add_ahead(&mut s, &json!({"path": path, "layers": ["x", "y"]}), &Control::stoppable()).is_err());
+    assert!(s.notices_since(mark).iter().any(|n| n.text.contains("none of the 2 layers was added")));
     assert!(error.contains("none of the 2 layers was added") && error.contains("x: ") && error.contains("y: "), "{error}");
     assert!(s.map().layers.is_empty() && !s.can_undo());
     // One name fails as "layer" does.
@@ -273,7 +280,7 @@ fn a_script_adds_several_layers_in_one_step() {
 fn write_class(gdb: &Path, class: &str, n: usize) {
     let source = gdb.with_extension(format!("{class}.geojson"));
     rustgis_data::io::write_path(&points(n), &source).unwrap();
-    let mut command = std::process::Command::new("ogr2ogr");
+    let mut command = std::process::Command::new(rustgis_data::source::gdal::program("ogr2ogr").unwrap());
     command.args(["-f", "OpenFileGDB"]);
     if gdb.exists() {
         command.arg("-update");
@@ -369,7 +376,12 @@ fn layers_of_a_file_gdal_reads_are_named_together() {
     let source = dir.0.join("roads.geojson");
     rustgis_data::io::write_path(&points(2), &source).unwrap();
     let gmt = dir.0.join("roads.gmt");
-    let status = std::process::Command::new("ogr2ogr").args(["-f", "OGR_GMT"]).arg(&gmt).arg(&source).args(["-nln", "roads"]).status();
+    let status = std::process::Command::new(rustgis_data::source::gdal::program("ogr2ogr").unwrap())
+        .args(["-f", "OGR_GMT"])
+        .arg(&gmt)
+        .arg(&source)
+        .args(["-nln", "roads"])
+        .status();
     assert!(status.unwrap().success());
     let mut s = session();
     let listed = s.run("info.fileLayers", &json!({"path": gmt})).unwrap();
@@ -380,4 +392,46 @@ fn layers_of_a_file_gdal_reads_are_named_together() {
     assert!(losses(&s, mark).iter().any(|(t, _)| t.contains("1 of the 2 layers wasn't added: nope: ")), "{:?}", losses(&s, mark));
     s.run("edit.undo", &json!({})).unwrap();
     assert!(s.map().layers.is_empty());
+}
+
+/// Names that differ only in outer spaces, or in the case of a letter outside ASCII, are not merged
+/// where the file tells them apart.
+#[test]
+fn names_the_file_tells_apart_are_each_added() {
+    let dir = dir("picks-apart");
+    let path = dir.0.join("cases.gpkg");
+    for (at, table) in ["\u{c4}", "\u{e4}"].into_iter().enumerate() {
+        let add = rustgis_data::io::GpkgTable { mode: rustgis_data::io::GpkgMode::AddTable, name: Some(table.into()) };
+        rustgis_data::io::write_path_to(&points(at + 1), &path, rustgis_data::raster::Crs::LonLat, &add).unwrap();
+    }
+    let mut s = session();
+    s.run("layer.addData", &json!({"path": path, "layers": ["\u{c4}", "\u{e4}"]})).unwrap();
+    assert_eq!(layers(&s), named(&[("\u{c4}", 1), ("\u{e4}", 2)]));
+
+    // A GeoParquet's columns are taken exactly: "centroid " isn't "centroid", and is said.
+    let parquet = dir.0.join("buildings.parquet");
+    std::fs::write(&parquet, crate::tests::parquet_geometry_columns::buildings(false)).unwrap();
+    let mut s = session();
+    let mark = s.notice_mark();
+    s.run("layer.addData", &json!({"path": parquet, "layers": ["centroid", "centroid "], "stream": false})).unwrap();
+    assert!(losses(&s, mark).iter().any(|(t, _)| t.contains("1 of the 2 layers wasn't added: centroid ")), "{:?}", losses(&s, mark));
+}
+
+#[test]
+fn layers_of_a_parquet_table_and_too_long_a_list_are_refused() {
+    let dir = dir("picks-table");
+    let path = dir.0.join("table.parquet");
+    let mut table = Dataset::new("table", GeometryType::None, vec![Field::new("name", FieldType::Text)]);
+    table.push(None, vec![V::Text("a".into())]);
+    rustgis_data::io::write_path(&table, &path).unwrap();
+    let mut s = session();
+    let p = json!({"path": path, "layers": ["x", "y"]});
+    let error = s.run("layer.addData", &p).unwrap_err();
+    assert!(error.contains("has no layers to name"), "{error}");
+    assert!(add_ahead(&mut s, &p, &Control::stoppable()).is_err());
+    assert!(s.project.tables.is_empty() && !s.can_undo());
+
+    let names: Vec<String> = (0..10_001).map(|i| format!("t{i}")).collect();
+    let error = s.run("layer.addData", &json!({"path": gpkg(&dir), "layers": names})).unwrap_err();
+    assert!(error.contains("more than 10000"), "{error}");
 }

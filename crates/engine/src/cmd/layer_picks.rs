@@ -18,6 +18,9 @@ const NAME: &str = "Add Data";
 /// The most layers that couldn't be added that are named with why; the rest are counted.
 const MAX_FAILURES_SAID: usize = 5;
 
+/// The most names `"layers"` takes, each of which opens the file.
+const MAX_LAYERS: usize = 10_000;
+
 /// Whether Add Data takes several of the layers of the file at `path` in `"layers"`: the files the
 /// layer picker lists the layers of, but for ArcGIS packages (which take `"layers"` their own way).
 pub fn takes_layers(path: &str) -> bool {
@@ -34,28 +37,33 @@ pub fn takes_layers(path: &str) -> bool {
         || rustgis_data::source::gdal::is_gdal_name(&lower)
 }
 
-/// The names `"layers"` gives, each once, in the order given. Two that differ only in case are one
-/// where the format's names ignore case (not a file GDAL reads, or a GeoParquet's columns).
+/// The names `"layers"` gives, as given and in that order, each once. Where the format's names
+/// ignore case and outer spaces, as `"layer"` takes them, two that differ only in those are one; in
+/// a file GDAL reads or a GeoParquet's columns they are two.
 fn names(p: &Value, path: &str) -> Result<Vec<String>, String> {
     if p.get("layer").is_some_and(|v| !v.is_null() && !v.as_str().is_some_and(|s| s.trim().is_empty())) {
         return Err(format!("{path}: \"layer\" and \"layers\" were both given; give one"));
     }
-    let given: Option<Vec<&str>> =
-        p.get("layers").and_then(Value::as_array).and_then(|names| names.iter().map(|n| n.as_str().map(str::trim)).collect());
+    let given: Option<Vec<&str>> = p.get("layers").and_then(Value::as_array).and_then(|names| names.iter().map(Value::as_str).collect());
     let Some(given) = given else {
         return Err(format!("{path}: \"layers\" is a list of layer names, such as [\"roads\", \"rivers\"]"));
     };
-    if given.is_empty() || given.iter().any(|n| n.is_empty()) {
+    if given.is_empty() || given.iter().any(|n| n.trim().is_empty()) {
         return Err(format!(
             "{path}: \"layers\" is empty or holds a blank name; name the layers to add, or leave it out to add every layer"
         ));
+    }
+    if given.len() > MAX_LAYERS {
+        return Err(format!("{path}: \"layers\" names more than {MAX_LAYERS} layers; add them in smaller groups"));
     }
     let lower = path.to_ascii_lowercase();
     let any_case = lower.ends_with(".gpkg")
         || rustgis_data::filegdb::is_geodatabase(Path::new(path))
         || rustgis_data::source::duckdb::is_duckdb_name(&lower);
     let mut seen = std::collections::HashSet::new();
-    Ok(given.into_iter().filter(|n| seen.insert(if any_case { n.to_lowercase() } else { n.to_string() })).map(str::to_string).collect())
+    // ASCII case only, as the readers compare: tables `Ä` and `ä` are two.
+    let key = |n: &str| if any_case { n.trim().to_ascii_lowercase() } else { n.to_string() };
+    Ok(given.into_iter().filter(|n| seen.insert(key(n))).map(str::to_string).collect())
 }
 
 /// One layer to add: Add Data's parameters for it, and its read when one was made ahead.
@@ -79,6 +87,13 @@ fn key(p: &Value) -> String {
 /// Add Data's parameters for each layer `"layers"` names.
 fn members(p: &Value, path: &str) -> Result<Vec<Member>, String> {
     let names = names(p, path)?;
+    // A table has no geometry columns to name, and `"layer"` would give the whole table for each.
+    if super::layer::is_parquet_name(path)
+        && rustgis_data::source::open_path(Path::new(path), None)
+            .is_ok_and(|source| source.info().format == rustgis_data::source::parquet::TABLE_FORMAT)
+    {
+        return Err(format!("{path}: a Parquet table with no geometry column has no layers to name; leave \"layers\" out"));
+    }
     let mut template = p.clone();
     if let Some(template) = template.as_object_mut() {
         template.remove("layers");
@@ -121,7 +136,7 @@ pub(crate) fn ahead(p: &Value, preview: bool) -> Option<super::reads::ReadWork> 
                 let gdb = super::layer::gdb_path(&path);
                 // (A Zarr store is one whatever its name ends in, as Add Data reads it.)
                 if !rustgis_data::raster::zarr::is_store(Path::new(&*gdb)) && rustgis_data::filegdb::is_geodatabase(Path::new(&*gdb)) {
-                    member.geodatabase = Some(rustgis_data::filegdb::read_dir(Path::new(&*gdb), Some(&member.layer)));
+                    member.geodatabase = Some(rustgis_data::filegdb::read_dir(Path::new(&*gdb), Some(member.layer.trim())));
                 }
             }
             Ok(members)
