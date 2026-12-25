@@ -121,9 +121,16 @@ pub fn poll(app: &mut RustGisApp, ctx: &egui::Context) {
     // request on the wire is waited out, as a cancelled run's.
     let opened = app.session.opened;
     if let Some(mut job) = st.job.take_if(|job| job.from.opened() != opened) {
-        let on_the_wire = job.waiting.is_some();
-        if let Some((_, slot)) = job.waiting.take() {
-            st.cancelled = Some(slot);
+        // An answer already in is counted; a request still on the wire is waited out.
+        let mut on_the_wire = false;
+        if let Some((q, slot)) = job.waiting.take() {
+            match take(&slot) {
+                Some(r) => read_answer(&mut job, &q, r),
+                None => {
+                    st.cancelled = Some(slot);
+                    on_the_wire = true;
+                }
+            }
         }
         report_lookups(app, &job);
         // The request on the wire has no answer yet, so it counts among those not looked up.
@@ -150,27 +157,8 @@ pub fn poll(app: &mut RustGisApp, ctx: &egui::Context) {
             ctx.request_repaint_after(std::time::Duration::from_millis(100));
             return;
         };
-        match r.and_then(|b| job.g.read(&b)) {
-            Ok(found) => {
-                job.skipped += found.skipped;
-                job.limited += found.limited + found.places.len().saturating_sub(1);
-                let place = found.places.into_iter().next();
-                job.found.insert(q.clone(), place.map(|p| json!({"lon": p.lon, "lat": p.lat, "name": p.name})).unwrap_or(Value::Null));
-                job.in_a_row = 0;
-            }
-            // A failed request isn't "not found"; a server refusing several in a row (a rate
-            // limit) stops the run.
-            Err(e) => {
-                job.failed += 1;
-                job.in_a_row += 1;
-                job.error = Some(lookup_error(q, &e));
-                // The same rule as the command's: three refusals before any answer, or five in a row.
-                if job.in_a_row >= 5 || (job.in_a_row >= 3 && job.found.is_empty()) {
-                    job.failed += job.queue.len().saturating_sub(job.next);
-                    job.next = job.queue.len();
-                }
-            }
-        }
+        let q = q.clone();
+        read_answer(job, &q, r);
         job.waiting = None;
     }
     if let Some(q) = job.queue.get(job.next) {
@@ -211,6 +199,31 @@ pub fn poll(app: &mut RustGisApp, ctx: &egui::Context) {
     p["places"] = Value::Object(job.found);
     if app.run("layer.geocode", p).is_ok() {
         app.map.invalidate();
+    }
+}
+
+/// One address's answer, taken into the run.
+fn read_answer(job: &mut Job, q: &str, r: Result<Vec<u8>, String>) {
+    match r.and_then(|b| job.g.read(&b)) {
+        Ok(found) => {
+            job.skipped += found.skipped;
+            job.limited += found.limited + found.places.len().saturating_sub(1);
+            let place = found.places.into_iter().next();
+            job.found.insert(q.to_string(), place.map(|p| json!({"lon": p.lon, "lat": p.lat, "name": p.name})).unwrap_or(Value::Null));
+            job.in_a_row = 0;
+        }
+        // A failed request isn't "not found"; a server refusing several in a row (a rate
+        // limit) stops the run.
+        Err(e) => {
+            job.failed += 1;
+            job.in_a_row += 1;
+            job.error = Some(lookup_error(q, &e));
+            // The same rule as the command's: three refusals before any answer, or five in a row.
+            if job.in_a_row >= 5 || (job.in_a_row >= 3 && job.found.is_empty()) {
+                job.failed += job.queue.len().saturating_sub(job.next);
+                job.next = job.queue.len();
+            }
+        }
     }
 }
 
@@ -633,6 +646,38 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// An answer that came in before the run was stopped is counted, not said as not looked up.
+    #[test]
+    fn a_stopped_geocoding_run_counts_an_answer_already_in() {
+        let mut app = RustGisApp::new(rustgis_engine::Session::new(rustgis_engine::Project::default()));
+        let p = json!({"matchedAddress":"A", "coordinates":{"x":-77.0,"y":38.0}});
+        let slot = Answer::default();
+        *slot.lock().unwrap() = Some(Ok(serde_json::to_vec(&json!({"result":{"addressMatches":[p]}})).unwrap()));
+        app.ui.geocode.job = Some(Job {
+            from: AskedIn::now(&app),
+            g: Geocoder::new(Some("census"), None).unwrap(),
+            params: json!({"provider":"census", "table":"addresses", "address":"address"}),
+            queue: vec!["A".into()],
+            next: 1,
+            found: Map::new(),
+            waiting: Some(("A".into(), slot)),
+            failed: 0,
+            in_a_row: 0,
+            error: None,
+            skipped: 0,
+            limited: 0,
+        });
+        app.run("project.new", Value::Null).unwrap();
+        let mark = app.session.notice_mark();
+        poll(&mut app, &egui::Context::default());
+        let said: Vec<&str> = app.session.notices_since(mark).iter().map(|n| n.text.as_str()).collect();
+        assert_eq!(
+            said,
+            ["Geocoding stopped: another project was opened, so no points were added (places found: 1, addresses not looked up: 0)"]
+        );
+        assert!(app.ui.geocode.cancelled.is_none(), "nothing is left to wait out");
     }
 
     /// A Census search can return more candidates than requested. Report both the UI limit
