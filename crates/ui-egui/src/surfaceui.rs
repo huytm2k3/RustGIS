@@ -16,6 +16,8 @@ struct Pending {
     map: u64,
     /// The layer (its live identity) its parameters name, for its failure.
     layer: Option<u64>,
+    /// The task recording then active, which alone its step may join.
+    recording: Option<u64>,
     ahead: Option<reads::ReadAhead>,
     slot: crate::Slot<Result<reads::Read, String>>,
     control: Arc<Control>,
@@ -74,6 +76,7 @@ fn start_inner(
             command,
             params,
             layer,
+            recording: app.current_recording_gen(),
             opened: app.session.opened,
             map: app.session.map().instance_id(),
             ahead: Some(ahead),
@@ -129,7 +132,10 @@ pub(crate) fn follow(app: &mut RustGisApp) -> bool {
     let mark = app.session.notice_mark();
     let result = match answer {
         Ok(read) => {
-            let result = app.run_read(pending.command, pending.params.clone(), read, None, None, pending.layer);
+            let params = pending.params.clone();
+            let result = app.land_for_recording(pending.recording, pending.command, &pending.params, |app| {
+                app.run_read(pending.command, params, read, None, None, pending.layer)
+            });
             if result.is_ok() {
                 app.map.invalidate();
             }

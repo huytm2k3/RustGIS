@@ -123,6 +123,8 @@ struct Asked {
     opened: u64,
     map: u64,
     layer: Option<u64>,
+    /// The task recording then active, which alone its step may join.
+    recording: Option<u64>,
     /// The map (its identity) a Zoom Frame's layer is in, where its recorded step names it.
     frame_map: Option<u64>,
     /// The exact archive and its presentation when asked, not a reusable list index.
@@ -467,6 +469,7 @@ fn run_presented(
         opened: app.session.opened,
         map: app.session.map().instance_id(),
         layer: layer.map(|(instance, _)| instance),
+        recording: app.current_recording_gen(),
         frame_map: frame_layer.map(|(map, _)| map),
         archive,
         reload,
@@ -543,6 +546,7 @@ pub fn admitted(app: &mut RustGisApp, ahead: reads::ReadAhead, relay: rustgis_as
         opened: app.session.opened,
         map: app.session.map().instance_id(),
         layer: layer.map(|(instance, _)| instance),
+        recording: app.current_recording_gen(),
         frame_map: None,
         archive,
         reload: None,
@@ -959,7 +963,9 @@ fn complete_here(app: &mut RustGisApp, asked: Asked, p: Value, done: Result<read
     let before = app.session.sources.changes();
     let was = app.session.opened;
     let file = added(&asked);
-    let r = app.run_read(asked.command, p, read, asked.frame_map, file, asked.layer);
+    let r = app.land_for_recording(asked.recording, asked.command, &p.clone(), |app| {
+        app.run_read(asked.command, p, read, asked.frame_map, file, asked.layer)
+    });
     // What was asked for after the open (data dropped with it, data named after it on the command
     // line, a file chosen from meanwhile) goes into the project it opened.
     if asked.command == "project.open" && r.is_ok() {
@@ -1186,7 +1192,9 @@ pub(crate) fn earth_engine_pending(app: &RustGisApp) -> bool {
 /// active task recording, if any.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn recorded_running_name(app: &RustGisApp) -> Option<&'static str> {
+    let active = app.current_recording_gen();
     if let Some(job) = &app.reads.job
+        && job.asked.recording == active
         && job.gone.is_none()
         && !job.control.is_cancelled()
         && app.records_command(job.asked.command, &job.asked.params)
@@ -1196,7 +1204,7 @@ pub fn recorded_running_name(app: &RustGisApp) -> Option<&'static str> {
     // Always inspect queued edits until they are actually discarded (a gone/cancelled front job
     // may still allow later queued edits to run on landing).
     app.reads.waiting.iter().find_map(|asked| {
-        app.records_command(asked.command, &asked.params).then(|| {
+        (asked.recording == active && app.records_command(asked.command, &asked.params)).then(|| {
             asked
                 .ahead
                 .as_ref()
@@ -2842,6 +2850,41 @@ mod tests {
         let steps = app.ws.recording.clone().unwrap();
         let step = steps.iter().find(|s| s.command == "layer.sizeBy").expect("recorded");
         assert_eq!(step.params["layer"], json!("towns"));
+    }
+
+    /// A read's step joins only the recording it was asked under: not one started while it was
+    /// being read, whether or not another was active when it was asked (#5764).
+    #[test]
+    fn a_read_asked_under_another_recording_adds_no_step() {
+        use rustgis_engine::data::{Coord, Dataset, Field, FieldType, Geometry, GeometryType, Value as V};
+        for recording in [false, true] {
+            let mut app = RustGisApp::new(rustgis_engine::Session::new(rustgis_engine::Project::default()));
+            let mut ds = Dataset::new("towns", GeometryType::Point, vec![Field::new("n", FieldType::Integer)]);
+            for n in [1, 5] {
+                ds.push(Some(Geometry::Point(Coord::new(0.0, 0.0))), vec![V::Int(n)]);
+            }
+            let id = rustgis_engine::cmd::layer::add_dataset(&mut app.session, ds);
+            app.run("layer.symbology", json!({"layer": id, "type": "unique", "field": "n"})).unwrap();
+            app.reads_off_frame = true;
+            if recording {
+                app.run("ui.taskRecord", Value::Null).unwrap();
+            }
+            app.run("layer.sizeBy", json!({"layer": id, "field": "n"})).unwrap();
+            if recording {
+                // Another recording takes the first one's place before the read lands.
+                app.ws.recording = None;
+            }
+            app.run("ui.taskRecord", Value::Null).unwrap();
+            // Nor does it keep the new recording from being stopped.
+            #[cfg(not(target_arch = "wasm32"))]
+            assert_eq!(recorded_running_name(&app), None);
+            let mark = app.session.notice_mark();
+            landed(&mut app, 60);
+            assert!(app.session.map().layer(id).unwrap().size_by.is_some());
+            assert!(app.ws.recording.as_ref().is_some_and(Vec::is_empty), "{:?}", app.ws.recording);
+            let said = if recording { "finished after its task recording ended" } else { "before this recording started" };
+            assert!(app.session.notices_since(mark).iter().any(|n| n.text.contains(said)));
+        }
     }
 
     /// A database read in place: it applies a definition query exactly as it reads, and measures

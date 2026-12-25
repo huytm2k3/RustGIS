@@ -6386,8 +6386,38 @@ impl RustGisApp {
         Some(again)
     }
 
+    /// Lands a queued command `id` that was asked for while `asked` was the recording. Its step goes
+    /// to that recording only: under any other, the active one is set aside while it runs, so
+    /// neither its step nor a download it starts joins it, and a notice says so.
+    fn land_for_recording<T>(
+        &mut self,
+        asked: Option<u64>,
+        id: &str,
+        params: &Value,
+        land: impl FnOnce(&mut Self) -> Result<T, String>,
+    ) -> Result<T, String> {
+        // A project command records nothing, and may end the recording itself.
+        if asked == self.current_recording_gen() || id.starts_with("project.") {
+            return land(self);
+        }
+        let records = self.records_command(id, params);
+        let aside = self.ws.recording.take();
+        let result = land(self);
+        self.ws.recording = aside;
+        if records && result.is_ok() {
+            let text = if asked.is_some() {
+                tl!("{tool} finished after its task recording ended, so it was not added to the current recording.")
+            } else {
+                tl!("{tool} was asked for before this recording started, so it was not added to it.")
+            };
+            let tool = self.session.registry.get(id).map_or(tl_raw!("A read"), |c| c.label);
+            self.session.notify(crate::i18n::fmt(text, &[("tool", tl_raw!(tool))]), false);
+        }
+        result
+    }
+
     /// Active recording generation (`ws.recording_gen`), or `None` when not recording.
-    fn current_recording_gen(&self) -> Option<u64> {
+    pub(crate) fn current_recording_gen(&self) -> Option<u64> {
         self.ws.recording.is_some().then_some(self.ws.recording_gen)
     }
 
