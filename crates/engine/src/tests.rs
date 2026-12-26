@@ -673,12 +673,20 @@ fn set_geometry_step_that_keeps_its_shape_says_the_numbers_left_out() {
     assert_ne!(shape, before, "the step keeps its write");
     assert_eq!(said, 1);
     // Refused for its kind: nothing written, nothing said.
-    let (_, after, said) = step(json!({"type": "Point", "coordinates": [1, 2, 3, 4]}));
+    let (err, after, said) = step(json!({"type": "Point", "coordinates": [1, 2, 3, 4]}));
+    assert!(err.contains("can't replace"), "{err}");
     assert_eq!((after, said), (shape.clone(), 0));
     // Positions of no more than a height, written by the step: nothing left out, nothing said.
     let (_, after, said) = step(json!({"type": "LineString", "coordinates": [[9, 9, 1], [10, 10, 2]]}));
     assert_ne!(after, shape);
     assert_eq!(said, 0);
+    // Run by itself, the refused edit is rolled back, and its notice with it.
+    let mark = s.notice_mark();
+    let line = json!({"type": "LineString", "coordinates": [[1, 2, 3, 4], [5, 6, 7, 8]]});
+    let err = s.run("edit.setGeometry", &json!({"layer": "Rivers", "row": 0, "geometry": line})).unwrap_err();
+    assert!(err.contains("short"), "{err}");
+    assert_eq!(s.map().layer_by_name("Rivers").unwrap().dataset.features.geometry(0).cloned(), after);
+    assert!(s.notices_since(mark).iter().all(|n| n.loss() != Some(rustgis_data::loss::LossCode::DroppedZm)));
 }
 
 /// Full Extent over shown layers that draw nothing says why it shows the world; over the sample's
