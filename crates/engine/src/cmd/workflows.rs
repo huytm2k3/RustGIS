@@ -3051,12 +3051,13 @@ enum ExtraStorage {
 /// in `storage` that was resampled onto its grid (one on the same grid covers every cell).
 fn record_outside(
     input: &Raster,
+    p: &Value,
     pixels: &[f32],
     plan: Option<&BandMathPlan>,
     storage: &[ExtraStorage],
     remaps: &mut Remaps,
 ) -> Result<(), String> {
-    let Some(plan) = plan else { return Ok(()) };
+    let (Some(plan), Some(expr)) = (plan, ps(p, "expression")) else { return Ok(()) };
     let (mut names, mut others) = (Vec::<&str>::new(), Vec::<&Raster>::new());
     for item in storage {
         if let ExtraStorage::Resampled { layer, source, .. } = item {
@@ -3064,7 +3065,7 @@ fn record_outside(
             others.push(source);
         }
     }
-    let n = rasterops::count_outside(input, pixels, &others)?;
+    let n = rasterops::count_outside(input, expr, &collect_extra_bands(input, Some(plan), storage), pixels, &others)?;
     if n > 0 {
         remaps.outside.push((plan.primary_name.clone(), names.join(" or "), n));
     }
@@ -3594,7 +3595,7 @@ fn function_work(s: &Session, p: &Value) -> Result<Work, String> {
         };
         let extras = collect_extra_bands(&src_read, bm_plan.as_ref(), &storage);
         let pixels = apply_function(&src_read, &p, target_read.as_deref(), &extras, &mut remaps, None, None)?;
-        record_outside(&src_read, &pixels, bm_plan.as_ref(), &storage, &mut remaps)?;
+        record_outside(&src_read, &p, &pixels, bm_plan.as_ref(), &storage, &mut remaps)?;
         // Only a resample takes another raster's grid.
         let raster = derive_function(target_read.as_deref().unwrap_or(&src_read), &name, &p, pixels)?;
         let made = made_then(raster, None, Some(remaps.then()))?;
@@ -4390,7 +4391,7 @@ pub(crate) fn function_chain_work(s: &Session, p: &Value) -> Result<Work, String
             let extras = collect_extra_bands(input, st.bm_plan.as_ref(), &storage);
             let pixels = apply_function(input, &st.step, target.as_deref(), &extras, &mut remaps, None, None)
                 .map_err(|e| ErrorCode::with_context(&e, format!("step {} ({})", i + 1, st.func)))?;
-            record_outside(input, &pixels, st.bm_plan.as_ref(), &storage, &mut remaps)
+            record_outside(input, &st.step, &pixels, st.bm_plan.as_ref(), &storage, &mut remaps)
                 .map_err(|e| ErrorCode::with_context(&e, format!("step {} ({})", i + 1, st.func)))?;
             // Only a resample takes another raster's grid; otherwise the grid is the current one.
             let next = derive_function(target.as_deref().unwrap_or(input), &input.name, &st.step, pixels)?;
