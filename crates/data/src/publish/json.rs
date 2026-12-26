@@ -177,9 +177,10 @@ struct CollectionDoc {
     ranges: Vec<(usize, usize)>,
     has_ids: bool,
     feature_boxes: bool,
-    /// Whether a feature has heights, and whether a feature's box has four numbers over them.
+    /// Whether a feature has heights, and whether the feature boxes keep four numbers when rows
+    /// change: one has four over heights and none has six.
     heights: bool,
-    flat_boxes: bool,
+    four_number_boxes: bool,
     mixed_prop_shapes: bool,
 }
 
@@ -302,7 +303,7 @@ impl SourceDoc {
                             has_ids: false,
                             feature_boxes: false,
                             heights: false,
-                            flat_boxes: false,
+                            four_number_boxes: false,
                             mixed_prop_shapes: false,
                         }))
                     }
@@ -369,7 +370,8 @@ impl SourceDoc {
                 let mut has_ids = false;
                 let mut has_boxes = false;
                 let mut heights = false;
-                let mut flat_boxes = false;
+                let mut four_number_boxes = false;
+                let mut six_number_boxes = false;
                 let mut shapes = std::collections::HashSet::new();
                 if as_read.features.len() != col.ranges.len() {
                     feature_diff = Some("features, whose length changes".into());
@@ -384,7 +386,8 @@ impl SourceDoc {
                         has_boxes |= orig_has_box;
                         let tall = has_heights(&orig);
                         heights |= tall;
-                        flat_boxes |= orig.get("bbox").is_some_and(|b| keeps_four(b, tall));
+                        four_number_boxes |= orig.get("bbox").is_some_and(|b| keeps_four(b, tall));
+                        six_number_boxes |= has_six(&orig);
                         shapes.insert(orig.get("properties").map(Json::is_null));
                         let mut rebuilt =
                             build_feature(as_read, f, Some(&orig), false, orig_has_box, false, &mut total).map_err(fmt_err)?;
@@ -399,7 +402,7 @@ impl SourceDoc {
                 col.has_ids = has_ids;
                 col.feature_boxes = has_boxes;
                 col.heights = heights;
-                col.flat_boxes = flat_boxes;
+                col.four_number_boxes = four_number_boxes && !six_number_boxes;
                 col.mixed_prop_shapes = shapes.len() > 1;
                 // Check top-level keys in BTreeMap order (`bbox`, foreign < "features", `features`, foreign > "features").
                 // When feature count changed, `total` was never accumulated; skip the bbox error so
@@ -474,14 +477,15 @@ impl SourceDoc {
                         for f in ds.features.rows() {
                             crate::progress::check()?;
                             let Some(g) = f.geometry() else { continue };
-                            // Heights are read from the coordinates as they're written.
-                            if let Some(zm) = f.zm() {
-                                extent(&crate::io::geometry_to_geojson_with(g, Some(zm)), &mut pre_total);
-                            } else {
-                                let e = g.extent();
-                                if !e.is_empty() {
-                                    grow(&mut pre_total, Bounds { xy: [e.min_x, e.min_y, e.max_x, e.max_y], z: None });
-                                }
+                            let e = g.extent();
+                            if !e.is_empty() {
+                                let heights = f.zm().and_then(|zm| zm.z()).unwrap_or_default();
+                                let z = heights
+                                    .iter()
+                                    .copied()
+                                    .filter(|z| z.is_finite())
+                                    .fold(None, |r, z| Some(r.map_or([z, z], |[low, high]: [f64; 2]| [low.min(z), high.max(z)])));
+                                grow(&mut pre_total, Bounds { xy: [e.min_x, e.min_y, e.max_x, e.max_y], z });
                             }
                         }
                         let pre_total = pre_total
@@ -522,7 +526,7 @@ impl SourceDoc {
                         }
                         None => None,
                     };
-                    let mut feat = build_feature(ds, f, orig.as_ref(), rows_changed, col.feature_boxes, col.flat_boxes, &mut total)
+                    let mut feat = build_feature(ds, f, orig.as_ref(), rows_changed, col.feature_boxes, col.four_number_boxes, &mut total)
                         .map_err(fmt_err)?;
                     if let Some(orig) = &orig {
                         keep_numbers(&mut feat, orig)?;
@@ -550,7 +554,7 @@ fn build_feature(
     template: Option<&Json>,
     rows_changed: bool,
     feature_boxes: bool,
-    flat_boxes: bool,
+    four_number_boxes: bool,
     total: &mut Option<Bounds>,
 ) -> std::result::Result<Json, String> {
     let mut properties = serde_json::Map::new();
@@ -596,9 +600,9 @@ fn build_feature(
             _ => feature_boxes,
         };
         if boxed {
-            let four = match template.and_then(|t| Some((t, t.get("bbox")?))) {
+            let four = match template.and_then(|t| t.get("bbox").map(|bbox| (t, bbox))) {
                 Some((template, bbox)) if !rows_changed => keeps_four(bbox, has_heights(template)),
-                _ => flat_boxes,
+                _ => four_number_boxes,
             };
             feature["bbox"] = own.to_json(four);
         }
@@ -763,7 +767,8 @@ fn document(ds: &Dataset, original: &Json) -> Result<Json> {
     // that doesn't match its own coordinates fails the round trip and is refused.
     let feature_boxes = originals.iter().any(|f| f.get("bbox").is_some());
     let heights = originals.iter().any(|f| has_heights(f));
-    let flat_boxes = originals.iter().any(|f| f.get("bbox").is_some_and(|b| keeps_four(b, has_heights(f))));
+    let four_number_boxes =
+        originals.iter().any(|f| f.get("bbox").is_some_and(|b| keeps_four(b, has_heights(f)))) && !originals.iter().any(|f| has_six(f));
     let mut total = None;
     crate::progress::begin(ds.features.len());
     let mut features = Vec::with_capacity(ds.features.len());
@@ -812,9 +817,9 @@ fn document(ds: &Dataset, original: &Json) -> Result<Json> {
                 _ => feature_boxes,
             };
             if boxed {
-                let four = match originals.get(i).and_then(|t| Some((t, t.get("bbox")?))) {
+                let four = match originals.get(i).and_then(|t| t.get("bbox").map(|bbox| (t, bbox))) {
                     Some((template, bbox)) if !rows_changed => keeps_four(bbox, has_heights(template)),
-                    _ => flat_boxes,
+                    _ => four_number_boxes,
                 };
                 feature["bbox"] = own.to_json(four);
             }
@@ -872,6 +877,11 @@ impl Bounds {
 /// heights (#5861).
 fn keeps_four(bbox: &Json, had_heights: bool) -> bool {
     had_heights && bbox.as_array().is_some_and(|a| a.len() == 4)
+}
+
+/// Whether a source feature has a box of six numbers.
+fn has_six(feature: &Json) -> bool {
+    feature.get("bbox").and_then(Json::as_array).is_some_and(|a| a.len() == 6)
 }
 
 /// Whether a source feature's geometry has heights.
@@ -1526,6 +1536,37 @@ mod tests {
         let written = publish(&tall, 9.0);
         assert_eq!(written["bbox"], json!([1, 2, 1, 2]));
         assert_eq!(written["features"][0]["bbox"], json!([1, 2, 1, 2]));
+    }
+
+    /// Boxes of four numbers over heights stay four after rows are removed and added (#5861).
+    #[test]
+    fn four_number_boxes_over_heights_stay_four_when_rows_change() {
+        let text = r#"{"type":"FeatureCollection","bbox":[1,2,3,4],"features":[{"type":"Feature","bbox":[1,2,1,2],"properties":{"owner":"Smith"},"geometry":{"type":"Point","coordinates":[1,2,7]}},{"type":"Feature","bbox":[3,4,3,4],"properties":{"owner":"Jones"},"geometry":{"type":"Point","coordinates":[3,4,8]}}]}"#;
+        let (_dir, path, mut ds, sync) = loaded(text);
+        let mut rows: Vec<_> = ds.features.iter().skip(1).cloned().collect();
+        rows.push(rows.first().unwrap().clone());
+        rows.push(rows.first().unwrap().clone());
+        ds.features = rows.into();
+        geojson(&ds, &path, &sync).unwrap();
+        let written: Json = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(written["features"].as_array().unwrap().len(), 3);
+        assert_eq!(written["bbox"].as_array().unwrap().len(), 4, "{written}");
+        for feature in written["features"].as_array().unwrap() {
+            assert_eq!(feature["bbox"].as_array().unwrap().len(), 4, "{written}");
+        }
+    }
+
+    /// Where the file mixes boxes of four and six numbers, rows that move get six: no box loses
+    /// its heights (#5861).
+    #[test]
+    fn mixed_boxes_keep_their_heights_when_rows_change() {
+        let text = r#"{"type":"FeatureCollection","features":[{"type":"Feature","bbox":[1,2,1,2],"properties":{"owner":"Smith"},"geometry":{"type":"Point","coordinates":[1,2,7]}},{"type":"Feature","bbox":[3,4,8,3,4,8],"properties":{"owner":"Jones"},"geometry":{"type":"Point","coordinates":[3,4,8]}}]}"#;
+        let (_dir, path, mut ds, sync) = loaded(text);
+        let rows: Vec<_> = ds.features.iter().skip(1).cloned().collect();
+        ds.features = rows.into();
+        geojson(&ds, &path, &sync).unwrap();
+        let written: Json = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(written["features"][0]["bbox"], json!([3.0, 4.0, 8.0, 3.0, 4.0, 8.0]));
     }
 
     #[test]
