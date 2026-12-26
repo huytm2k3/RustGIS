@@ -201,15 +201,16 @@ fn a_band_math_step_of_a_chain_counts_the_cells_outside_the_other_raster() {
 fn band_math_outside_cells_ask_a_value_only_of_the_bands_read() {
     let mut s = session();
     let gt = GeoTransform { origin_x: 0.0, origin_y: 2000.0, pixel_width: 100.0, pixel_height: -100.0 };
-    // The second band has no value anywhere.
-    let bands = vec![vec![10.0; 400], vec![NODATA; 400]];
+    // The second band has no value in the right half, outside `after_half`.
+    let second = (0..400).map(|i| if i % 20 < 10 { 1.0 } else { NODATA }).collect();
+    let bands = vec![vec![10.0; 400], second];
     let two = Raster::new("two", 20, 20, bands, gt, Crs::WebMercator, Some(f64::from(NODATA)), ColorHint::Gray, "Float32").unwrap();
     s.map_mut().add_raster("two", rustgis_map::raster::RasterLayer::from_path(two, "two.tif".to_string()));
     for (expr, expected) in
         [("b1 + 'after_half'", Some("two: 200 cells outside after_half left without a value")), ("b2 + 'after_half'", None)]
     {
         let mark = s.notice_mark();
-        s.run("raster.function", &json!({"layer": "two", "function": "bandMath", "expression": expr, "name": expr})).ok();
+        s.run("raster.function", &json!({"layer": "two", "function": "bandMath", "expression": expr, "name": expr})).unwrap();
         let said: Vec<String> =
             s.notices_since(mark).iter().filter(|n| n.loss == Some(LossCode::DroppedOutsideInput)).map(|n| n.text.clone()).collect();
         assert_eq!(said, expected.map(str::to_string).into_iter().collect::<Vec<_>>(), "{expr}");
