@@ -944,7 +944,7 @@ loss_codes! {
     AssumedNoQuery => (
         "assumed.no-query",
         Assumed,
-        "A layer's definition query could not be read, so RustGIS read the layer as if it had no query. A service refresh removes the query; other operations ignore it for that operation.",
+        "A layer's definition query could not be read, so RustGIS read the layer as if it had no query. A service refresh removes the query, unless the service cut its answer short: the query (and any display filter that can't be read) is then kept, as its field may be in what was left out, and isn't applied. Other operations ignore it for that operation.",
         "Fix or clear the layer's definition query (Data › Definition Query)."
     ),
     AssumedTimeZone => (
