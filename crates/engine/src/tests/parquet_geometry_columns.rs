@@ -306,6 +306,10 @@ fn a_geoparquet_read_otherwise_than_it_is_keeps_no_record() {
 /// `source.table` as a project does, and read the main column (#5341).
 #[test]
 fn legacy_layer_and_map_files_read_the_main_column() {
+    // Opening a peer's project resets what the whole process reads with, so this runs in its own.
+    if crate::tests::isolate_process_test("tests::parquet_geometry_columns::legacy_layer_and_map_files_read_the_main_column") {
+        return;
+    }
     let dir = std::env::temp_dir().join(format!("rustgis-parquet-legacy-files-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let path = dir.join("buildings.parquet");
@@ -341,9 +345,15 @@ fn legacy_layer_and_map_files_read_the_main_column() {
             assert_eq!(first_point(&added.load_all().unwrap()), point, "{name}");
         }
     }
-    let project = Project::from_json(include_str!("../../../../schema/fixtures/parquet_geometry_column_legacy.rgis")).unwrap();
-    let layers = project.maps.iter().flat_map(|m| &m.layers).chain(&project.offline_areas[0].data.layers);
-    let tables: Vec<_> = layers.map(|l| l.source.as_ref().and_then(|source| source.table.as_deref())).collect();
-    assert_eq!(tables, [None, None]);
+    // The fixture, opened as a saved project and as a peer's (the browser's embedding page).
+    let fixture = include_str!("../../../../schema/fixtures/parquet_geometry_column_legacy.rgis");
+    let tables = |project: &Project| -> Vec<Option<String>> {
+        let layers = project.maps.iter().flat_map(|m| &m.layers).chain(&project.offline_areas[0].data.layers);
+        layers.map(|l| l.source.as_ref().and_then(|source| source.table.clone())).collect()
+    };
+    assert_eq!(tables(&Project::from_json(fixture).unwrap()), [None, None]);
+    let mut peer = Session::new(Project::default());
+    peer.open_peer_text(crate::peer::Peer::Embedder, fixture).unwrap();
+    assert_eq!(tables(&peer.project), [None, None], "a peer's project");
     let _ = std::fs::remove_dir_all(&dir);
 }
