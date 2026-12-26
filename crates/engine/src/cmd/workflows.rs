@@ -5292,11 +5292,16 @@ fn neighborhood(s: &mut Session, p: &Value) -> CmdResult {
     let mut query_errors = Vec::new();
     let mut query_error_count = 0;
     let mut partly = Vec::new();
+    let mut partly_filtered = Vec::new();
     for l in s.map().layers.iter().filter(|l| s.map().shows(l) && !l.is_raster() && !l.graphics) {
         if only.as_ref().is_some_and(|o| !o.contains(&l.name.to_ascii_lowercase())) {
             continue;
         }
-        partly.extend(super::select::partly_read(l));
+        // A filtered layer's rows were not all searched: it is said as considered, on its own.
+        match checked_rows(l) {
+            super::select::Checked::FilteredAnalysis => partly_filtered.push(l.id),
+            _ => partly.extend(super::select::partly_read(l)),
+        }
         let resolved = l.resolve_rows(&l.dataset, rustgis_map::rows::Policy::Query, None)?;
         if let Some(error) = resolved.query_error {
             query_error_count += 1;
@@ -5347,6 +5352,9 @@ fn neighborhood(s: &mut Session, p: &Value) -> CmdResult {
         s.notify_loss(rustgis_data::loss::LossCode::AssumedNoQuery, notice);
     }
     super::select::say_searched(s, partly);
+    for id in partly_filtered {
+        super::select::say_streamed_checked(s, id, super::select::Checked::FilteredAnalysis);
+    }
     Ok(json!({"radiusKm": radius / 1000.0, "layers": out}))
 }
 

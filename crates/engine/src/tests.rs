@@ -19081,8 +19081,20 @@ fn workflows_on_a_streamed_layer_say_how_much_they_looked_at() {
         ] {
             let said = run(&mut s, command, p);
             assert_eq!(said.len(), usize::from(stream), "{command}: {said:?}");
-            assert!(said.iter().all(|t| t.contains(&format!("only {read} of its 2500")) && t.contains(words)), "{command}: {said:?}");
+            let said_of = |t: &String| t.contains("streamedworkflows") && t.contains(&format!("only {read} of its 2500"));
+            assert!(said.iter().all(|t| said_of(t) && t.contains(words)), "{command}: {said:?}");
         }
+        // A definition query leaves rows read but not searched or analyzed.
+        s.map_mut().layer_mut(id).unwrap().definition_query = Some("i % 2 = 0".into());
+        for (command, p) in [
+            ("analysis.neighborhood", json!({"lon": 30, "lat": 20, "radius": 1_000_000})),
+            ("analysis.interpolate", json!({"layer": id, "field": "i", "cellSize": 2})),
+        ] {
+            let said = run(&mut s, command, p);
+            assert_eq!(said.len(), usize::from(stream), "{command}: {said:?}");
+            assert!(said.iter().all(|t| t.contains("were considered") && t.contains("definition query keeps")), "{command}: {said:?}");
+        }
+        s.map_mut().layer_mut(id).unwrap().definition_query = None;
         s.map_mut().layer_mut(id).unwrap().selection = vec![0, 1, 2, 60, 61, 62];
         let said = run(&mut s, "analysis.interpolate", json!({"layer": id, "field": "i", "cellSize": 2}));
         assert!(said.is_empty(), "a selection: {said:?}");
