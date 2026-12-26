@@ -379,17 +379,26 @@ mod desktop {
 
     impl Buckets {
         /// The web address a public bucket's `s3://` file is read at, anonymously, as a data cube
-        /// reads it (#4694). The first file of each bucket is probed for its region; a private or
-        /// requester-pays bucket is refused. Held while probing, so a bucket is looked at once.
+        /// reads it (#4694). A bucket's region is kept once found; a private or requester-pays
+        /// bucket is refused. The probe runs unlocked, so it holds up no other bucket's files:
+        /// connections that meet a new bucket together may each probe it.
         fn web(&self, href: &str) -> Result<String, String> {
+            let regions = || self.regions.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            let mut found = regions().clone();
+            let region_of = |href: &str| {
+                #[cfg(test)]
+                if self.stand_in.is_some() {
+                    return Ok(None);
+                }
+                s3::public_region(href, cache::probe_blocking, || rustgis_data::progress::check().is_err())
+            };
+            let url = public_web(href, &mut found, &region_of)?;
+            regions().extend(found);
             #[cfg(test)]
             if let Some(base) = &self.stand_in {
-                let (bucket, key) = s3::parse(href)?;
-                return Ok(format!("{base}/{bucket}/{key}"));
+                return Ok(url.replacen("https://", &format!("{base}/"), 1));
             }
-            let region_of = |href: &str| s3::public_region(href, cache::probe_blocking, || rustgis_data::progress::check().is_err());
-            let mut regions = self.regions.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-            public_web(href, &mut regions, &region_of)
+            Ok(url)
         }
     }
 
@@ -1332,7 +1341,7 @@ mod desktop {
             let saved = PathBuf::from(first.answer["files"][0].as_str().unwrap());
             assert_eq!(std::fs::read(&saved).unwrap(), b"data");
             let files = asked.lock().unwrap().iter().filter(|p| p.ends_with(".tif")).cloned().collect::<Vec<_>>();
-            assert_eq!(files, ["/public-dem/tiles/n10.tif"], "asked for once");
+            assert_eq!(files, ["/public-dem.s3.amazonaws.com/tiles/n10.tif"], "asked for once");
             let _ = std::fs::remove_dir_all(&folder);
         }
 

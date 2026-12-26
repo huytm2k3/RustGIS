@@ -847,7 +847,7 @@ impl CubeSearch {
 
 /// Where a public bucket's `s3://` file is read: its bucket's region, or `None` for AWS's global
 /// endpoint ([`region_finder`]).
-pub(super) type RegionOf<'a> = dyn Fn(&str) -> Result<Option<String>, String> + 'a;
+type RegionOf<'a> = dyn Fn(&str) -> Result<Option<String>, String> + 'a;
 
 /// The web address a public bucket's `s3://` file is read at, anonymously, at its bucket's region
 /// as `region_of` places it. `regions` keeps each bucket's, so a cube's thousands of files cost
