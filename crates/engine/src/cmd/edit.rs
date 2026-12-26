@@ -590,7 +590,7 @@ pub(crate) fn geometry_param(p: &Json) -> Result<Geometry, String> {
 }
 
 /// What an edit says of the Z or M values (heights or measures) in `given`, a GeoJSON geometry it
-/// took: a line that cuts or reshapes is used in x and y (#726). Said once the shape is written.
+/// took: a line that cuts or reshapes is used in x and y (#726). Said once the edit is made.
 pub(crate) const DROPPED_HEIGHTS: &str =
     "{n} vertex(es) of the geometry given had Z or M values (heights or measures), which were dropped: the edit uses its x and y only";
 

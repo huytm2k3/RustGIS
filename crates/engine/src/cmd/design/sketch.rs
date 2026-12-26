@@ -156,10 +156,12 @@ fn cut_polygon_with(s: &mut Session, id: u32, line: &[Coord], own: Option<super:
     l.normalize_selection();
     l.touch_geometry();
     crate::cmd::edit::say_zm_drops(s, &drops, "Cut Polygon");
-    // Before `apply`, as the other: a non-atomic plugin step keeps the pieces when it refuses.
-    crate::cmd::edit::say_dropped_heights(s, source);
     // The pieces are the feature cut up, not new features: no creation defaults.
-    apply_with(s, id, changes, false)?;
+    let applied = apply_with(s, id, changes, false);
+    // Said whatever `apply` answered (a non-atomic plugin step keeps the pieces when it refuses),
+    // and after it, so notices from the layer's rules can't push it out of the list.
+    crate::cmd::edit::say_dropped_heights(s, source);
+    applied?;
     if missed > 0 {
         s.notify(format!("Cut Polygon left {missed} selected feature(s) the line didn't cut"), false);
     }
@@ -204,9 +206,10 @@ pub(super) fn reshape(s: &mut Session, p: &Value) -> CmdResult {
     l.dataset.features.set_geometry(r, Some(reshaped), &mut drops);
     l.touch_geometry();
     crate::cmd::edit::say_zm_drops(s, &drops, "Reshape");
-    // Before `apply`, as the other: a non-atomic plugin step keeps the shape when it refuses.
+    let applied = apply(s, id, vec![Change { before: Some(before), row: Some(r) }]);
+    // As in Cut Polygon: whatever `apply` answered, and after it.
     crate::cmd::edit::say_dropped_heights(s, p.get("line"));
-    apply(s, id, vec![Change { before: Some(before), row: Some(r) }])?;
+    applied?;
     let n = holes_removed;
     if n > 0 {
         s.notify(format!("Reshape removed {n} hole(s) left outside the new boundary of row {r}"), false);

@@ -2140,8 +2140,8 @@ struct Given<'a> {
     source: Option<&'a Json>,
 }
 
-/// [`replace_shape_own`], also saying what `given` holds before `apply` runs so a non-atomic plugin
-/// step that retains the write on failure keeps the notices.
+/// [`replace_shape_own`], also saying what `given` holds whether or not `apply` then refuses, so a
+/// non-atomic plugin step that retains the write on failure keeps the notices.
 fn replace_shape_own_given(s: &mut Session, id: u32, row: usize, shape: rustgis_data::Shape, given: Given) -> Result<(), String> {
     let g = shape.geometry();
     super::edit::validate(g)?;
@@ -2159,9 +2159,12 @@ fn replace_shape_own_given(s: &mut Session, id: u32, row: usize, shape: rustgis_
     // that keeps the write on failure keeps the notices.
     super::edit::say_zm_drops(s, &drops, "Edit");
     say_inserted(s, given.inserted);
+    let applied = apply(s, id, vec![Change { before: Some(before), row: Some(row) }]);
+    // Said after `apply`, whatever it answered: a retained write keeps them, and notices from the
+    // layer's rules can't push them out of the list.
     super::edit::say_zm_drops(s, &given.converted, "Set Geometry");
     super::edit::say_extra_numbers(s, given.source);
-    apply(s, id, vec![Change { before: Some(before), row: Some(row) }])
+    applied
 }
 
 /// The one layer holding the selection.
