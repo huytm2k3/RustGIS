@@ -864,9 +864,23 @@ impl Layout {
         self.elements.iter().find(|e| matches!(e.kind, ElementKind::MapFrame { .. })).map(|e| e.id)
     }
 
-    /// The topmost element at a page point (mm).
+    /// The topmost element at a page point (mm). A border's empty middle lets the click through
+    /// to the map it goes round (#5858).
     pub fn hit(&self, x: f64, y: f64) -> Option<u32> {
-        self.elements.iter().rev().find(|e| e.visible && e.contains(x, y)).map(|e| e.id)
+        let found = |(i, e): &(usize, &Element)| e.visible && e.contains(x, y) && !self.is_border_over_a_map(*i, x, y);
+        self.elements.iter().enumerate().rev().find(found).map(|(_, e)| e.id)
+    }
+
+    /// Whether element `i` is an unfilled, unturned rectangle with a map frame under it at
+    /// (x, y) that it goes all the way round.
+    fn is_border_over_a_map(&self, i: usize, x: f64, y: f64) -> bool {
+        let Some(b) = self.elements.get(i) else { return false };
+        let unfilled = matches!(&b.kind, ElementKind::Rectangle { fill, .. } if fill.a() == 0);
+        if !unfilled || b.background.is_some() || b.rotation() != 0.0 {
+            return false;
+        }
+        let inside = |m: &Element| m.x >= b.x && m.y >= b.y && m.x + m.w <= b.x + b.w && m.y + m.h <= b.y + b.h;
+        self.elements.iter().take(i).any(|m| m.visible && matches!(m.kind, ElementKind::MapFrame { .. }) && inside(m) && m.contains(x, y))
     }
 
     /// Where element `id` is drawn among the others, and how many there are: 0 is drawn first,

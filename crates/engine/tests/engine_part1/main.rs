@@ -17201,3 +17201,32 @@ fn a_place_past_180_degrees_on_a_fitted_scan_is_taken_back_from_either_longitude
     assert!(e.contains("outside the image"), "{e}");
     std::fs::remove_dir_all(&dir).ok();
 }
+
+/// #5858: a click on a map with a border round it takes the map, not the border's empty middle.
+#[test]
+fn a_border_round_the_map_leaves_clicks_to_the_map() {
+    let mut s = world();
+    let frame_at_centre = |s: &Session| {
+        let l = s.project.layouts.last().unwrap();
+        let frame = l.elements.iter().find(|e| matches!(e.kind, rustgis_map::layout::ElementKind::MapFrame { .. })).unwrap();
+        (l.hit(frame.x + frame.w / 2.0, frame.y + frame.h / 2.0), frame.id)
+    };
+    s.run("layout.publication", &json!({})).unwrap();
+    assert!(s.project.layouts.last().unwrap().elements.iter().any(|e| e.name == "Frame"), "the wizard's border");
+    let (hit, frame) = frame_at_centre(&s);
+    assert_eq!(hit, Some(frame), "the wizard's page");
+
+    s.run("layout.new", &json!({"profile": "letter-portrait"})).unwrap();
+    let neatline = s.run("layout.addElement", &json!({"kind": "rectangle"})).unwrap()["element"].as_u64().unwrap() as u32;
+    let (hit, frame) = frame_at_centre(&s);
+    assert_eq!(hit, Some(frame), "a neatline");
+
+    // The border itself is still picked, and so is a filled rectangle over the map.
+    let l = s.project.layouts.last_mut().unwrap();
+    let map = l.element(frame).unwrap();
+    let edge = (map.x - 1.0, map.y + map.h / 2.0);
+    let border = l.element(neatline).unwrap().x;
+    assert_eq!(l.hit(border, edge.1), Some(neatline));
+    let filled = s.run("layout.addElement", &json!({"kind": "rectangle", "fill": "#F1F4F8"})).unwrap();
+    assert_eq!(frame_at_centre(&s).0, filled["element"].as_u64().map(|v| v as u32));
+}
