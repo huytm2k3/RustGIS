@@ -700,11 +700,13 @@ fn sketch_edit_step_that_keeps_its_shape_says_the_line_heights_dropped() {
             "Rivers",
             json!({"type": "LineString", "coordinates": [[0, 0], [10, 0]]}),
             "$length < 1",
-            json!([[2, -1, 5], [3, 1, 5], [7, 1, 5], [8, -1, 5]]),
+            vec![[2, -1, 5], [3, 1, 5], [7, 1, 5], [8, -1, 5]],
         ),
-        ("edit.cutPolygon", "Countries", square, "$area < 1", json!([[-1, 5, 5], [11, 5, 5]])),
+        ("edit.cutPolygon", "Countries", square, "$area < 1", vec![[-1, 5, 5], [11, 5, 5]]),
     ];
-    for (command, layer, shape, rule, line) in cases {
+    // Each with its drawn line's heights, and with none, which says nothing.
+    for ((command, layer, shape, rule, line), heights) in cases.iter().flat_map(|c| [(c.clone(), true), (c.clone(), false)]) {
+        let line: Vec<Vec<i32>> = line.iter().map(|p| if heights { p.to_vec() } else { p[..2].to_vec() }).collect();
         let mut s = world();
         s.run("edit.setGeometry", &json!({"layer": layer, "row": 0, "geometry": shape})).unwrap();
         s.run("data.attributeRule", &json!({"layer": layer, "name": "small", "kind": "constraint", "expression": rule})).unwrap();
@@ -717,7 +719,7 @@ fn sketch_edit_step_that_keeps_its_shape_says_the_line_heights_dropped() {
         assert!(err.contains("small"), "{command}: {err}");
         assert_ne!(s.map().layer_by_name(layer).unwrap().dataset.features.geometry(0).cloned(), before, "{command}");
         let dropped = Some(rustgis_data::loss::LossCode::DroppedZm);
-        assert_eq!(s.notices_since(mark).iter().filter(|n| n.loss() == dropped).count(), 1, "{command}");
+        assert_eq!(s.notices_since(mark).iter().filter(|n| n.loss() == dropped).count(), usize::from(heights), "{command}");
     }
 }
 
