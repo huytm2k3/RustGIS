@@ -651,6 +651,32 @@ fn a_failed_step_counts_unless_its_savepoint_undid_it() {
     }
 }
 
+/// `edit.setGeometry` run as a plugin's step keeps the new shape when `apply` then refuses it, so
+/// the numbers left out past the height are still said; a refusal before the write says nothing
+/// (#5860).
+#[test]
+fn set_geometry_step_that_keeps_its_shape_says_the_numbers_left_out() {
+    let mut s = world();
+    s.run("data.attributeRule", &json!({"layer": "Rivers", "name": "short", "kind": "constraint", "expression": "$length < 1"})).unwrap();
+    let before = s.map().layer_by_name("Rivers").unwrap().dataset.features.geometry(0).cloned();
+    let mut step = |geometry: Value| {
+        let mark = s.notice_mark();
+        let p = json!({"layer": "Rivers", "row": 0, "geometry": geometry});
+        let op = s.authorize("edit.setGeometry", &p).unwrap();
+        let err = s.invoke(op, crate::policy::Txn::Shared).unwrap_err();
+        let shape = s.map().layer_by_name("Rivers").unwrap().dataset.features.geometry(0).cloned();
+        let dropped = Some(rustgis_data::loss::LossCode::DroppedZm);
+        (err, shape, s.notices_since(mark).iter().filter(|n| n.loss() == dropped).count())
+    };
+    let (err, shape, said) = step(json!({"type": "LineString", "coordinates": [[1, 2, 3, 4], [5, 6, 7, 8]]}));
+    assert!(err.contains("short"), "{err}");
+    assert_ne!(shape, before, "the step keeps its write");
+    assert_eq!(said, 1);
+    // Refused for its kind: nothing written, nothing said.
+    let (_, after, said) = step(json!({"type": "Point", "coordinates": [1, 2, 3, 4]}));
+    assert_eq!((after, said), (shape, 0));
+}
+
 /// Full Extent over shown layers that draw nothing says why it shows the world; over the sample's
 /// layers it says nothing.
 #[test]

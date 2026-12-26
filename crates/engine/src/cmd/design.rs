@@ -1868,8 +1868,7 @@ fn set_geometry(s: &mut Session, p: &Json) -> CmdResult {
     let id = s.layer_id(p)?;
     let row = p.get("row").and_then(Json::as_u64).ok_or("row is required")? as usize;
     let shape = super::edit::shape_param(p)?;
-    replace_with_shape(s, id, row, shape)?;
-    super::edit::say_extra_numbers(s, p.get("geometry"));
+    replace_with_shape(s, id, row, shape, p.get("geometry"))?;
     Ok(Json::Null)
 }
 
@@ -1902,7 +1901,7 @@ fn edit_vertex(s: &mut Session, p: &Json) -> CmdResult {
     // edited too (#2032 C2f-7).
     if action == "delete" || own_at.is_some() {
         let (g, v, given) = vertex_edit(stored, action, v, || own_at.ok_or_else(|| "x and y are both required".to_string()))?;
-        replace_shape_own_given(s, id, row, shape_of(g)?, given)?;
+        replace_shape_own_given(s, id, row, shape_of(g)?, given, None)?;
         return Ok(json!({"part": v.part, "ring": v.ring, "index": v.index}));
     }
     // In longitude/latitude, from the layer's own coordinates (`replace_shape` writes it back).
@@ -1911,7 +1910,7 @@ fn edit_vertex(s: &mut Session, p: &Json) -> CmdResult {
         // A feature with a place that has no longitude/latitude: edited as stored, the place given
         // in longitude/latitude written in the layer's coordinates (a place snapped to as stored).
         let (g, v, given) = vertex_edit(stored, action, v, || lonlat_in_own(s, id, lonlat_place(p)?))?;
-        replace_shape_own_given(s, id, row, shape_of(g)?, given)?;
+        replace_shape_own_given(s, id, row, shape_of(g)?, given, None)?;
         return Ok(json!({"part": v.part, "ring": v.ring, "index": v.index}));
     };
     let (g, v, given) = vertex_edit(g, action, v, || lonlat_place(p))?;
@@ -2086,11 +2085,12 @@ fn round_trip_reach(c: Coord) -> f64 {
 /// Replaces a feature's shape with one of the layer's kind, as one edit: `g` in longitude/latitude,
 /// written in the layer's own coordinates.
 pub(crate) fn replace_geometry(s: &mut Session, id: u32, row: usize, g: Geometry) -> Result<(), String> {
-    replace_with_shape(s, id, row, rustgis_data::Shape::flat(g))
+    replace_with_shape(s, id, row, rustgis_data::Shape::flat(g), None)
 }
 
-/// [`replace_geometry`] with the heights of the shape's vertices when it has them.
-fn replace_with_shape(s: &mut Session, id: u32, row: usize, shape: rustgis_data::Shape) -> Result<(), String> {
+/// [`replace_geometry`] with the heights of the shape's vertices when it has them. `source` is the
+/// GeoJSON the shape was read from, for what reading it left out.
+fn replace_with_shape(s: &mut Session, id: u32, row: usize, shape: rustgis_data::Shape, source: Option<&Json>) -> Result<(), String> {
     super::edit::validate(shape.geometry())?;
     // What the edit left of the feature, or snapped to, stays as stored.
     let original = s.map().layer(id).and_then(|l| l.dataset.features.geometry(row));
@@ -2098,7 +2098,7 @@ fn replace_with_shape(s: &mut Session, id: u32, row: usize, shape: rustgis_data:
     let mut drops = rustgis_data::ZmDrops::default();
     let dataset = &s.map().layer(id).ok_or("no such layer")?.dataset;
     let shape = shape.moved_by(|g| dataset.edit_from_lonlat(g, &held), &mut drops)?;
-    replace_shape_own(s, id, row, shape)?;
+    replace_shape_own_given(s, id, row, shape, None, source)?;
     super::edit::say_zm_drops(s, &drops, "Set Geometry");
     Ok(())
 }
@@ -2122,23 +2122,25 @@ fn replace_shape(s: &mut Session, id: u32, row: usize, g: GeometryZ, given: Opti
         Some(g) => (shape_of(g)?, given),
         None => (rustgis_data::Shape::flat(own), None),
     };
-    replace_shape_own_given(s, id, row, shape, given)
+    replace_shape_own_given(s, id, row, shape, given, None)
 }
 
 /// [`replace_geometry_own`] with the heights and measures of the shape's vertices when it has
 /// them. A shape in x and y alone given to a feature that has them drops them, which is said.
 pub(crate) fn replace_shape_own(s: &mut Session, id: u32, row: usize, shape: rustgis_data::Shape) -> Result<(), String> {
-    replace_shape_own_given(s, id, row, shape, None)
+    replace_shape_own_given(s, id, row, shape, None, None)
 }
 
-/// [`replace_shape_own`], also saying an inserted vertex's approximation before `apply` runs so
-/// a non-atomic plugin step that retains the write on failure keeps the notice.
+/// [`replace_shape_own`], also saying an inserted vertex's approximation, and the numbers `source`
+/// had past the height, before `apply` runs so a non-atomic plugin step that retains the write on
+/// failure keeps the notices.
 fn replace_shape_own_given(
     s: &mut Session,
     id: u32,
     row: usize,
     shape: rustgis_data::Shape,
     given: Option<rustgis_data::Inserted>,
+    source: Option<&Json>,
 ) -> Result<(), String> {
     let g = shape.geometry();
     super::edit::validate(g)?;
@@ -2156,6 +2158,7 @@ fn replace_shape_own_given(
     // that keeps the write on failure keeps the notices.
     super::edit::say_zm_drops(s, &drops, "Edit");
     say_inserted(s, given);
+    super::edit::say_extra_numbers(s, source);
     apply(s, id, vec![Change { before: Some(before), row: Some(row) }])
 }
 
