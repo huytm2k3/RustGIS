@@ -674,7 +674,11 @@ fn set_geometry_step_that_keeps_its_shape_says_the_numbers_left_out() {
     assert_eq!(said, 1);
     // Refused for its kind: nothing written, nothing said.
     let (_, after, said) = step(json!({"type": "Point", "coordinates": [1, 2, 3, 4]}));
-    assert_eq!((after, said), (shape, 0));
+    assert_eq!((after, said), (shape.clone(), 0));
+    // Positions of no more than a height, written by the step: nothing left out, nothing said.
+    let (_, after, said) = step(json!({"type": "LineString", "coordinates": [[9, 9, 1], [10, 10, 2]]}));
+    assert_ne!(after, shape);
+    assert_eq!(said, 0);
 }
 
 /// Full Extent over shown layers that draw nothing says why it shows the world; over the sample's
