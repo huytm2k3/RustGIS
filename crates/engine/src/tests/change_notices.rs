@@ -163,3 +163,35 @@ fn a_second_raster_off_the_first_is_refused() {
     );
     assert!(s.map().layer_by_name("out").is_none());
 }
+
+/// Band Math counts the cells it leaves empty outside another raster, as Change Detection does
+/// (#5183).
+#[test]
+fn band_math_counts_the_cells_outside_the_other_raster() {
+    let mut s = session();
+    for (expr, after, outside) in [
+        ("b1 + 'after_half'", "after_half", 200),
+        ("b1 + 'after_same'", "after_same", 0),
+        // A value given outside the other raster leaves nothing empty.
+        ("con(isnull('after_half'), b1, 'after_half')", "after_half", 0),
+    ] {
+        let mark = s.notice_mark();
+        let params = json!({"layer": "before", "function": "bandMath", "expression": expr, "name": expr});
+        s.run("raster.function", &params).unwrap();
+        let said: Vec<String> =
+            s.notices_since(mark).iter().filter(|n| n.loss == Some(LossCode::DroppedOutsideInput)).map(|n| n.text.clone()).collect();
+        let expected = (outside > 0).then(|| format!("before: {outside} cells outside {after} left without a value"));
+        assert_eq!(said, expected.into_iter().collect::<Vec<_>>(), "{expr}");
+    }
+}
+
+#[test]
+fn a_band_math_step_of_a_chain_counts_the_cells_outside_the_other_raster() {
+    let mut s = session();
+    let mark = s.notice_mark();
+    let steps = json!([{"function": "bandMath", "expression": "b1 + 'after_half'"}, {"function": "bandMath", "expression": "b1 * 2"}]);
+    s.run("raster.functionChain", &json!({"layer": "before", "steps": steps})).unwrap();
+    let said: Vec<String> =
+        s.notices_since(mark).iter().filter(|n| n.loss == Some(LossCode::DroppedOutsideInput)).map(|n| n.text.clone()).collect();
+    assert_eq!(said, vec!["before: 200 cells outside after_half left without a value".to_string()]);
+}

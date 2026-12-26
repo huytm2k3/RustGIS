@@ -856,6 +856,38 @@ pub fn source_cell(src: &Raster, target: &Raster, col: i64, row: i64) -> Option<
     src.pixel_at(target.transformer().to_lonlat(w)?)
 }
 
+/// The cells of `primary`'s grid that `result` leaves empty though `primary` has a value in every
+/// band there, and that lie outside one of `others` ([`source_cell`]): the cells a result combining
+/// them drops for want of anything to combine them with.
+pub fn count_outside(primary: &Raster, result: &[f32], others: &[&Raster]) -> Result<usize, String> {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let (w, h) = (primary.width as usize, primary.height as usize);
+    if w == 0 || others.is_empty() {
+        return Ok(0);
+    }
+    let count = AtomicUsize::new(0);
+    let threads = crate::parallel::threads_for_rows(h, w.saturating_mul(h).saturating_mul(10), 0);
+    crate::control::begin(h);
+    crate::parallel::for_each_row(
+        result.chunks(w),
+        threads,
+        || (),
+        |_, row, line: &[f32]| {
+            let mut found = 0;
+            for (col, _) in line.iter().enumerate().filter(|(_, v)| **v == NODATA) {
+                let i = row * w + col;
+                if primary.bands.iter().all(|b| b.data.get(i).is_some_and(|&v| primary.is_valid(v)))
+                    && others.iter().any(|o| source_cell(o, primary, col as i64, row as i64).is_none())
+                {
+                    found += 1;
+                }
+            }
+            count.fetch_add(found, Ordering::Relaxed);
+        },
+    )?;
+    Ok(count.into_inner())
+}
+
 /// `band`'s values resampled (nearest neighbour) onto `target`'s grid, through longitude/latitude.
 pub fn resample_to(src: &Raster, b: usize, target: &Raster) -> Result<Vec<f32>, String> {
     src.require_coordinates_coded()?;
