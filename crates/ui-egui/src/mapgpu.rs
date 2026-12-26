@@ -2424,6 +2424,8 @@ mod tests {
             render,
         };
         use std::io::{Read, Write};
+        // No other test's fetcher answers for the server below.
+        let _turn = crate::fetching::turn();
         let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let base = format!("http://{}", server.local_addr().unwrap());
         let style = serde_json::json!({"version": 8,
@@ -2431,14 +2433,15 @@ mod tests {
             "layers": [{"id": "dem", "type": "raster", "source": "dem"}]})
         .to_string();
         std::thread::spawn(move || {
-            for mut stream in server.incoming().flatten() {
-                let mut request = [0; 2048];
-                let Ok(n) = stream.read(&mut request) else { continue };
-                let (status, body) = if request[..n].starts_with(b"GET /style.json ") {
-                    ("200 OK", style.as_str())
-                } else {
-                    ("500 Internal Server Error", "")
-                };
+            // The style and its one elevation tile.
+            for mut stream in server.incoming().take(2).flatten() {
+                let (mut request, mut part) = (Vec::new(), [0; 2048]);
+                while !request.windows(4).any(|w| w == b"\r\n\r\n") {
+                    let Ok(n @ 1..) = stream.read(&mut part) else { break };
+                    request.extend_from_slice(&part[..n]);
+                }
+                let (status, body) =
+                    if request.starts_with(b"GET /style.json ") { ("200 OK", style.as_str()) } else { ("500 Internal Server Error", "") };
                 let _ = write!(stream, "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
             }
         });

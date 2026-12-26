@@ -1088,6 +1088,8 @@ pub(crate) mod tests {
 
     /// Requests that are never answered: their tiles stay on their way.
     static PARKED: std::sync::Mutex<Vec<rustgis_tiles::cache::Done>> = std::sync::Mutex::new(Vec::new());
+    /// The unanswered half of `live-relief-gap.test/part/`, its own test's to let go.
+    static PART: std::sync::Mutex<Vec<rustgis_tiles::cache::Done>> = std::sync::Mutex::new(Vec::new());
     /// Fetches under `stuck.test/`, left unanswered until a test lets them go: another's fetch
     /// still under way.
     static STUCK: std::sync::Mutex<Vec<rustgis_tiles::cache::Done>> = std::sync::Mutex::new(Vec::new());
@@ -1173,7 +1175,7 @@ pub(crate) mod tests {
                 } else if rest.starts_with("gone/") {
                     done(Err("http status: 404".into()));
                 } else if rest.starts_with("part/1/1/") {
-                    PARKED.lock().unwrap().push(done);
+                    PART.lock().unwrap().push(done);
                 } else {
                     done(Err("http status: 500".into()));
                 }
@@ -2187,7 +2189,16 @@ pub(crate) mod tests {
     /// on their way: the kind is said once, so a count made then would stay (#5269).
     #[test]
     fn a_live_layers_scene_counts_no_elevation_gaps_while_tiles_are_on_their_way() {
+        /// Dropping the callbacks ends their requests, so other tests don't wait them out.
+        struct Release;
+        impl Drop for Release {
+            fn drop(&mut self) {
+                let held = std::mem::take(&mut *PART.lock().unwrap_or_else(std::sync::PoisonError::into_inner));
+                drop(held);
+            }
+        }
         serve();
+        let _release = Release;
         let half = rustgis_tiles::template::HALF_WORLD;
         let view = View {
             width: 1024.0,

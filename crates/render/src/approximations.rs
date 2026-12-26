@@ -1240,11 +1240,9 @@ pub(crate) fn raster_dem_failed_text(layer: &str, n: usize, reason: &str) -> Str
 /// notice, those that couldn't be read as a [`LossCode::DroppedReliefTiles`] or
 /// [`LossCode::DroppedRasterTiles`] loss.
 pub(crate) fn elevation_gaps(index: usize, layer: &str, gaps: &rustgis_tiles::ElevationGaps) {
-    for (key, detail) in elevation_gap_entries(index, layer, gaps) {
-        match detail {
-            Detail::Loss(code, text) => note_loss(key, code, text),
-            Detail::Text(text) => note(key, text),
-            _ => {}
+    for entry in elevation_gap_entries(index, layer, gaps) {
+        if !SAID.with(|s| add(&mut s.borrow_mut(), entry)) {
+            turn_away(1);
         }
     }
 }
