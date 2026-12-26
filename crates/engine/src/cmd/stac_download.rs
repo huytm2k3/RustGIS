@@ -1063,6 +1063,8 @@ mod desktop {
         } else {
             None
         };
+        // The type itself, without parameters such as `profile=geotiff`.
+        let essence = media_lower.split(';').next().unwrap_or_default().trim();
         let extension = match (last.rsplit_once('.'), cloud) {
             (Some((_, e)), _) if matches!(e.to_ascii_lowercase().as_str(), "las" | "laz") => e.to_string(),
             (_, Some(cloud)) => cloud.to_string(),
@@ -1070,7 +1072,7 @@ mod desktop {
             // readers know it by `.tif` or `.tiff` (#5183). Not when its type says it is something else.
             (Some((_, e)), None)
                 if matches!(e.to_ascii_lowercase().as_str(), "cog" | "geotiff" | "gtiff")
-                    && (media.is_empty() || media_lower.contains("tiff") || media_lower == "application/octet-stream") =>
+                    && (essence.is_empty() || essence.contains("tiff") || essence == "application/octet-stream") =>
             {
                 "tif".into()
             }
@@ -1948,6 +1950,7 @@ mod desktop {
             }
             // A type that says it is something else keeps the address's extension.
             assert!(super::file_name("t", "https://x.org/t.cog", "application/json").0.ends_with(".cog"));
+            assert!(super::file_name("t", "https://x.org/t.cog", "application/json; profile=geotiff").0.ends_with(".cog"));
             assert!(super::file_name("t", "https://x.org/t.tiff", "").0.ends_with(".tiff"));
         }
 
