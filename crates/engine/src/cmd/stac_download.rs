@@ -52,6 +52,8 @@ mod desktop {
     use super::*;
     use crate::cmd::{b, ps};
     use crate::render::rustgis_tiles::address::Reach;
+    #[cfg(test)]
+    use crate::render::rustgis_tiles::failure::Failure;
     use crate::render::rustgis_tiles::{cache, logins, s3, stac};
     use crate::service_logins::Carried;
 
@@ -385,13 +387,17 @@ mod desktop {
         fn web(&self, href: &str) -> Result<String, String> {
             let regions = || self.regions.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
             let mut found = regions().clone();
-            let region_of = |href: &str| {
+            // Probed as the file is read: a connection given the bucket doesn't sign the request.
+            let probe = |url: &str| {
+                let url = s3::anonymous_once(url);
                 #[cfg(test)]
                 if self.stand_in.is_some() {
-                    return Ok(None);
+                    let signable = !s3::split_anonymous(&url).1;
+                    return if signable { Err(Failure::new(&url, "the probe wasn't anonymous")) } else { Ok(()) };
                 }
-                s3::public_region(href, cache::probe_blocking, || rustgis_data::progress::check().is_err())
+                cache::probe_blocking(&url)
             };
+            let region_of = |href: &str| s3::public_region(href, probe, || rustgis_data::progress::check().is_err());
             let url = public_web(href, &mut found, &region_of)?;
             regions().extend(found);
             #[cfg(test)]
@@ -679,8 +685,13 @@ mod desktop {
         let fail = |e: String| (Some(item.id.clone()), e);
         // An item may name its own asset, as the STAC Search pane's choice on each card does.
         let item_asset = parse_asset_key(given).map_err(fail)?.or(asset);
-        let (key, href) = item.asset_href(item_asset).map_err(fail)?;
+        let picked = item.pick(item_asset).map_err(fail)?;
+        let (key, href) = (picked.key.clone(), picked.href.clone());
         let in_bucket = s3::is_s3(&href);
+        item.check_asset_scheme(&key, &href).map_err(fail)?;
+        // An `s3://` file is judged by AWS's address, where it is read, not a connection's endpoint.
+        let judged = if in_bucket { s3::anonymous(&href) } else { href.clone() };
+        item.check_href(&judged).map_err(fail)?;
         if !in_bucket && !is_web_href(&href) {
             return Err(fail(format!("its {key} asset is not at a web address")));
         }
@@ -1343,6 +1354,35 @@ mod desktop {
             let files = asked.lock().unwrap().iter().filter(|p| p.ends_with(".tif")).cloned().collect::<Vec<_>>();
             assert_eq!(files, ["/public-dem.s3.amazonaws.com/tiles/n10.tif"], "asked for once");
             let _ = std::fs::remove_dir_all(&folder);
+        }
+
+        /// A connection given a public bucket, at an endpoint of its own, doesn't decide where an
+        /// item given whole may read its `s3://` asset from: it is judged by the public address.
+        #[test]
+        fn a_connections_endpoint_does_not_judge_a_public_s3_asset() {
+            let bucket = "stac-download-endpoint";
+            s3::connect(s3::Connection {
+                name: bucket.into(),
+                endpoint: Some("http://127.0.0.1:9".into()),
+                region: "us-east-1".into(),
+                buckets: vec![bucket.into()],
+                credentials: None,
+            })
+            .unwrap();
+            TEST_S3.with_borrow_mut(|s| *s = Some("http://127.0.0.1:9".into()));
+            let folder = std::env::temp_dir().join(format!("rustgis-stac-s3-endpoint-{}", std::process::id()));
+            let item = json!({"type": "Feature", "stac_version": "1.0.0", "id": "dem", "geometry": null,
+                "properties": {"datetime": "2025-01-01T00:00:00Z"}, "links": [],
+                "assets": {"data": {"href": format!("s3://{bucket}/n10.tif"), "type": "image/tiff"}}});
+            let s = Session::new(crate::Project::default());
+            let done = download_work(&s, &json!({"items": [item], "folder": folder})).unwrap()();
+            TEST_S3.with_borrow_mut(|s| *s = None);
+            s3::disconnect(bucket);
+            let _ = std::fs::remove_dir_all(&folder);
+            // The item passed its check and got to the public address, here the stand-in for it,
+            // which an item given whole may not read for being local.
+            let error = done.err().unwrap_or_default();
+            assert!(error.contains(&format!("{bucket}.s3.amazonaws.com")), "{error}");
         }
 
         /// Several files arrive at once, and the answer, the files and the list are those of one
