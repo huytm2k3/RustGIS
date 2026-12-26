@@ -63,9 +63,9 @@ pub(crate) fn layers_for_styles(s: &mut Session, text: &str) -> Result<Vec<Layer
 /// `"group"`, or at its position `"to"` (the top by default), with the addresses it names held
 /// within `reach` ([`Session::file_reach`]).
 pub(crate) fn add_within(s: &mut Session, text: &str, reach: Reach, p: &Value) -> CmdResult {
-    crate::project::check_format(text, "layer file")?;
+    let names_columns = crate::project::requires(text, "layer file", crate::project::PARQUET_GEOMETRY_COLUMN)?;
     let mut file = read(text)?;
-    if !crate::project::requires(text, "layer file", crate::project::PARQUET_GEOMETRY_COLUMN)? {
+    if !names_columns {
         crate::project::clear_legacy_parquet_tables(&mut file.layers);
     }
     let label_notices = crate::project::label_losses::group_file_notices(text, &file.layers, outermost(&file), true, false);

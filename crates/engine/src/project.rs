@@ -1741,8 +1741,9 @@ pub(crate) fn check_format(text: &str, kind: &str) -> Result<(), String> {
     text_requires(text, kind).map(|_| ())
 }
 
-/// Clears `source.table` on the GeoParquet layers of a file saved without
-/// [`PARQUET_GEOMETRY_COLUMN`]: it could hold an unused value there while its main column was read.
+/// Clears `source.table` on GeoParquet layers. A caller does this only for a file whose `requires`
+/// lacks [`PARQUET_GEOMETRY_COLUMN`]: saved before it, a file could hold an unused value there
+/// while the main column was read.
 pub(crate) fn clear_legacy_parquet_tables<'a>(layers: impl IntoIterator<Item = &'a mut rustgis_map::Layer>) {
     for layer in layers {
         if let Some(source) = &mut layer.source

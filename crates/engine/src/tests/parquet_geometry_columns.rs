@@ -324,21 +324,26 @@ fn legacy_layer_and_map_files_read_the_main_column() {
         ("map.import", "map.rgismap", map.clone()),
     ];
     for (command, name, file) in files {
-        let file_path = dir.join(name);
-        std::fs::write(&file_path, file.to_string()).unwrap();
-        let mut t = Session::new(Project::default());
-        t.run(command, &json!({"path": file_path})).unwrap_or_else(|e| panic!("{name}: {e}"));
-        let added = t.project.maps.iter().flat_map(|m| &m.layers).find(|l| l.is_streamed()).unwrap_or_else(|| panic!("{name}"));
-        assert_eq!(added.source.as_ref().unwrap().table, None, "{name}");
-        assert_eq!(first_point(&added.load_all().unwrap()), (1.0, 2.0), "{name}");
+        // As saved before the capability, then as saved with it, which keeps the column it names.
+        for (required, table, point) in [(false, None, (1.0, 2.0)), (true, Some("centroid"), (10.0, 20.0))] {
+            let mut file = file.clone();
+            if required {
+                let mut requires = file["requires"].as_array().cloned().unwrap_or_default();
+                requires.push(json!(crate::project::PARQUET_GEOMETRY_COLUMN));
+                file["requires"] = json!(requires);
+            }
+            let file_path = dir.join(name);
+            std::fs::write(&file_path, file.to_string()).unwrap();
+            let mut t = Session::new(Project::default());
+            t.run(command, &json!({"path": file_path})).unwrap_or_else(|e| panic!("{name}: {e}"));
+            let added = t.project.maps.iter().flat_map(|m| &m.layers).find(|l| l.is_streamed()).unwrap_or_else(|| panic!("{name}"));
+            assert_eq!(added.source.as_ref().unwrap().table.as_deref(), table, "{name}");
+            assert_eq!(first_point(&added.load_all().unwrap()), point, "{name}");
+        }
     }
-    let mut project = serde_json::to_value(&s.project).unwrap();
-    project.as_object_mut().unwrap().remove("requires");
-    project["offline_areas"] = json!([{"id": "0123456789abcdef0123456789abcdef", "name": "A", "map": "Map", "extent": {"min_x": 0.0, "min_y": 0.0, "max_x": 50.0, "max_y": 50.0},
-        "created": 1.0, "data": map}]);
-    let mut t = Session::new(Project::default());
-    t.run("project.openText", &json!({"text": project.to_string()})).unwrap();
-    let held = &t.project.offline_areas[0].data.layers;
-    assert_eq!(held.iter().filter_map(|l| l.source.as_ref()).map(|source| source.table.as_deref()).collect::<Vec<_>>(), [None], "{held:?}");
+    let project = Project::from_json(include_str!("../../../../schema/fixtures/parquet_geometry_column_legacy.rgis")).unwrap();
+    let layers = project.maps.iter().flat_map(|m| &m.layers).chain(&project.offline_areas[0].data.layers);
+    let tables: Vec<_> = layers.map(|l| l.source.as_ref().and_then(|source| source.table.as_deref())).collect();
+    assert_eq!(tables, [None, None]);
     let _ = std::fs::remove_dir_all(&dir);
 }
