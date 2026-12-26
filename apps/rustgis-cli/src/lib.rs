@@ -1320,6 +1320,11 @@ fn mcp(s: &mut Session, args: &[String], folder: Option<rustgis_engine::policy::
     saved
 }
 
+/// Whether two paths name one file that is there.
+fn same_file(a: &std::path::Path, b: &std::path::Path) -> bool {
+    matches!((a.canonicalize(), b.canonicalize()), (Ok(a), Ok(b)) if a == b)
+}
+
 /// Refuses `sub`'s `--save` path before the session starts, rather than after the commands or the
 /// agent's work (#4603): one that names a folder rather than a file (#4045), one that isn't a
 /// project file, one in a folder that doesn't exist, and, unless `overwrite`, an existing file
@@ -1370,9 +1375,8 @@ fn save_target(sub: &str, path: &str, opened: &[&str], overwrite: bool) -> Resul
             folder.display()
         ));
     }
-    let same = |a: &std::path::Path, b: &std::path::Path| matches!((a.canonicalize(), b.canonicalize()), (Ok(a), Ok(b)) if a == b);
     let path = path_given;
-    if !overwrite && target.exists() && !opened.iter().any(|o| same(std::path::Path::new(o), &target)) {
+    if !overwrite && target.exists() && !opened.iter().any(|o| same_file(std::path::Path::new(o), &target)) {
         return Err(format!(
             "{sub} --save {path}: that file exists and the session didn't open it; name a new file, or open it with --project to save over it"
         ));
@@ -1391,8 +1395,7 @@ fn switched_save_check(sub: &str, s: &Session, path: &str, inputs: u64) -> Resul
         // Not a project file: the save says so.
         return Ok(());
     };
-    let own = |open: &std::path::Path| matches!((open.canonicalize(), target.canonicalize()), (Ok(a), Ok(b)) if a == b);
-    if target.exists() && !s.path.as_deref().is_some_and(own) {
+    if target.exists() && !s.path.as_deref().is_some_and(|open| same_file(open, &target)) {
         return Err(format!(
             "{sub} --save {path}: not saved: another project was opened or started in this session, and saving would write it over this file"
         ));
