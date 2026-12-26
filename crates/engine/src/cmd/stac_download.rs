@@ -48,10 +48,11 @@ mod desktop {
     use sha2::{Digest, Sha256};
 
     use super::super::exports::Wrote;
+    use super::super::stac::public_web;
     use super::*;
     use crate::cmd::{b, ps};
     use crate::render::rustgis_tiles::address::Reach;
-    use crate::render::rustgis_tiles::{cache, logins, stac};
+    use crate::render::rustgis_tiles::{cache, logins, s3, stac};
     use crate::service_logins::Carried;
 
     /// The most bytes one file may have. It goes to disk as it arrives, so the limit is not memory's.
@@ -367,6 +368,37 @@ mod desktop {
         CONNECTIONS.min(rustgis_data::threads::max()).min(items).max(1)
     }
 
+    /// The public buckets of the items' `s3://` assets, each placed in its region once for the run.
+    #[derive(Default)]
+    struct Buckets {
+        regions: std::sync::Mutex<std::collections::HashMap<String, Option<String>>>,
+        /// For tests: the server standing in for AWS.
+        #[cfg(test)]
+        stand_in: Option<String>,
+    }
+
+    impl Buckets {
+        /// The web address a public bucket's `s3://` file is read at, anonymously, as a data cube
+        /// reads it (#4694). The first file of each bucket is probed for its region; a private or
+        /// requester-pays bucket is refused. Held while probing, so a bucket is looked at once.
+        fn web(&self, href: &str) -> Result<String, String> {
+            #[cfg(test)]
+            if let Some(base) = &self.stand_in {
+                let (bucket, key) = s3::parse(href)?;
+                return Ok(format!("{base}/{bucket}/{key}"));
+            }
+            let region_of = |href: &str| s3::public_region(href, cache::probe_blocking, || rustgis_data::progress::check().is_err());
+            let mut regions = self.regions.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            public_web(href, &mut regions, &region_of)
+        }
+    }
+
+    #[cfg(test)]
+    thread_local! {
+        /// For tests: the server standing in for AWS, set on the test's thread.
+        static TEST_S3: std::cell::RefCell<Option<String>> = const { std::cell::RefCell::new(None) };
+    }
+
     /// Fetches every item on `connections` threads, each result in the place of its item; an item
     /// not reached because Cancel came first is `None`. Each thread looks at Cancel before taking the
     /// next item and counts an item when it is done. A thread the system refuses costs speed, not the run.
@@ -378,6 +410,11 @@ mod desktop {
         login: Option<&Carried>,
         connections: usize,
     ) -> Vec<Option<Fetched>> {
+        let buckets = Buckets {
+            #[cfg(test)]
+            stand_in: TEST_S3.with_borrow(Clone::clone),
+            ..Default::default()
+        };
         use std::sync::Mutex;
         use std::sync::atomic::{AtomicUsize, Ordering};
         let next = AtomicUsize::new(0);
@@ -390,7 +427,7 @@ mod desktop {
             while rustgis_data::progress::check().is_ok() {
                 let i = next.fetch_add(1, Ordering::Relaxed);
                 let Some(given) = items.get(i) else { break };
-                let got = one_waiting(given, asset, folder, anonymous, login);
+                let got = one_waiting(given, asset, folder, anonymous, login, &buckets);
                 if let Some(slot) = slots.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get_mut(i) {
                     *slot = Some(got);
                 }
@@ -421,8 +458,15 @@ mod desktop {
     /// [`one`], and once more after the wait a server asked for (a 429 or 503 saying how long), when it
     /// is short: several connections at once are likelier to meet one. The wait looks at Cancel and
     /// request liveness.
-    fn one_waiting(given: &Value, asset: Option<&str>, folder: &Path, anonymous: bool, login: Option<&Carried>) -> Fetched {
-        let got = one(given, asset, folder, anonymous, login);
+    fn one_waiting(
+        given: &Value,
+        asset: Option<&str>,
+        folder: &Path,
+        anonymous: bool,
+        login: Option<&Carried>,
+        buckets: &Buckets,
+    ) -> Fetched {
+        let got = one(given, asset, folder, anonymous, login, buckets);
         let Err((_, why)) = &got else { return got };
         let Some(wait) = crate::render::rustgis_tiles::cache::retry_after(why).filter(|w| *w <= MOST_WAIT) else { return got };
         let until = web_time::Instant::now() + wait;
@@ -439,7 +483,7 @@ mod desktop {
         if rustgis_data::progress::check().is_err() || cache::check_still(&cache::current_still()).is_err() {
             return got;
         }
-        one(given, asset, folder, anonymous, login)
+        one(given, asset, folder, anonymous, login, buckets)
     }
 
     fn download(
@@ -610,6 +654,7 @@ mod desktop {
         folder: &Path,
         anonymous: bool,
         login: Option<&Carried>,
+        buckets: &Buckets,
     ) -> Result<(PathBuf, Option<claims::Claim>, bool, ListEntry), (Option<String>, String)> {
         // An item given whole is read as `stac.addAsset` reads one: its assets may only be public.
         let mut wrapped = if given.get("url").is_some() && given.get("assets").is_none() { given.clone() } else { json!({"item": given}) };
@@ -626,7 +671,8 @@ mod desktop {
         // An item may name its own asset, as the STAC Search pane's choice on each card does.
         let item_asset = parse_asset_key(given).map_err(fail)?.or(asset);
         let (key, href) = item.asset_href(item_asset).map_err(fail)?;
-        if !is_web_href(&href) {
+        let in_bucket = s3::is_s3(&href);
+        if !in_bucket && !is_web_href(&href) {
             return Err(fail(format!("its {key} asset is not at a web address")));
         }
         let media = item.pick(Some(&key)).map(|a| a.media_type.clone()).unwrap_or_default();
@@ -641,12 +687,17 @@ mod desktop {
             return Err(fail(format!("{} already exists and is not a regular file", path.display())));
         }
         rustgis_data::open_guard::check(folder).map_err(|e| fail(e.to_string()))?;
-        let signed = stac::sign_blocking(&href, item.signs_with_planetary_computer()).map_err(fail)?;
-        let signed = match login {
-            Some(login) => login.bind(&signed).map_err(fail)?,
-            None => signed,
+        // An `s3://` file is read at its bucket's web address, with no login or signature of anyone's.
+        let url = if in_bucket {
+            crate::service_logins::fetch_url(true, &buckets.web(&href).map_err(fail)?)
+        } else {
+            let signed = stac::sign_blocking(&href, item.signs_with_planetary_computer()).map_err(fail)?;
+            let signed = match login {
+                Some(login) => login.bind(&signed).map_err(fail)?,
+                None => signed,
+            };
+            crate::service_logins::fetch_url(anonymous, &signed)
         };
-        let url = crate::service_logins::fetch_url(anonymous, &signed);
         let ceiling = asset_ceiling(item.origin_reach, &url);
         // Written through an owner-only temporary file, renamed into place when whole: a failure or a Cancel leaves none.
         // Fetched under a name of its own and put in place only where nothing is by then: a run that
@@ -936,7 +987,7 @@ mod desktop {
     }
 
     /// Whether `href` (or its unwrapped `rustgis-login:` address) is an http(s) web address
-    /// (`Item::check_asset_scheme` also allows `s3://`, which is #4694).
+    /// (`Item::check_asset_scheme` also allows `s3://`, which is read through [`Buckets::web`]).
     pub(super) fn is_web_href(href: &str) -> bool {
         let lower = logins::inner(href).to_ascii_lowercase();
         lower.starts_with("https://") || lower.starts_with("http://")
@@ -1226,6 +1277,63 @@ mod desktop {
             let s = Session::new(crate::Project::default());
             let _connections = with_test_connections(connections);
             download_work(&s, &json!({"items": items, "folder": folder, "list": "m.json"})).unwrap()()
+        }
+
+        /// A public bucket's `s3://` asset is read at its web address, not refused (#4694). The file
+        /// is named for the `s3://` address, so a second run keeps it without asking the bucket.
+        #[test]
+        fn a_public_s3_asset_is_downloaded() {
+            let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            let addr = listener.local_addr().unwrap();
+            let done = Arc::new(AtomicBool::new(false));
+            let stopped = done.clone();
+            let asked = Arc::new(std::sync::Mutex::new(Vec::new()));
+            let heard = asked.clone();
+            std::thread::Builder::new()
+                .spawn(move || {
+                    for stream in listener.incoming() {
+                        let Ok(mut s) = stream else { continue };
+                        if stopped.load(Ordering::Relaxed) {
+                            return;
+                        }
+                        let mut buf = [0u8; 4096];
+                        let read = s.read(&mut buf).unwrap_or(0);
+                        let req = String::from_utf8_lossy(&buf[..read]).to_string();
+                        let path = req.split_whitespace().nth(1).unwrap_or("/").to_string();
+                        let body = if path == "/dem.json" {
+                            json!({"type": "Feature", "stac_version": "1.0.0", "id": "dem", "geometry": null,
+                                "properties": {"datetime": "2025-01-01T00:00:00Z"}, "links": [],
+                                "assets": {"data": {"href": "s3://public-dem/tiles/n10.tif", "type": "image/tiff"}}})
+                            .to_string()
+                        } else {
+                            "data".to_string()
+                        };
+                        if let Ok(mut heard) = heard.lock() {
+                            heard.push(path);
+                        }
+                        let _ = write!(s, "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
+                    }
+                })
+                .unwrap();
+            let server = Server { base: format!("http://{addr}"), addr, done };
+            TEST_S3.with_borrow_mut(|s| *s = Some(server.base.clone()));
+            let folder = std::env::temp_dir().join(format!("rustgis-stac-s3-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&folder);
+            let run = || {
+                let s = Session::new(crate::Project::default());
+                download_work(&s, &json!({"items": [{"url": format!("{}/dem.json", server.base)}], "folder": folder})).unwrap()()
+            };
+            let first = run();
+            let second = run();
+            TEST_S3.with_borrow_mut(|s| *s = None);
+            let (first, second) = (first.unwrap(), second.unwrap());
+            assert_eq!(first.answer["downloaded"], 1);
+            assert_eq!(second.answer["reused"], 1);
+            let saved = PathBuf::from(first.answer["files"][0].as_str().unwrap());
+            assert_eq!(std::fs::read(&saved).unwrap(), b"data");
+            let files = asked.lock().unwrap().iter().filter(|p| p.ends_with(".tif")).cloned().collect::<Vec<_>>();
+            assert_eq!(files, ["/public-dem/tiles/n10.tif"], "asked for once");
+            let _ = std::fs::remove_dir_all(&folder);
         }
 
         /// Several files arrive at once, and the answer, the files and the list are those of one
