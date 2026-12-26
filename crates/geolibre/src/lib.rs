@@ -1650,7 +1650,9 @@ fn prepare_with(spec: &ToolSpec, meta: &Meta, inputs: &dyn Inputs, params: &Valu
                 // A name a layer, a table or an earlier output of this run has gets a number, so two
                 // runs don't give two layers of one name. Said when it was the name given.
                 let taken = |n: &str| {
-                    inputs.dataset(n).is_some() || inputs.raster(n).is_some() || job.outputs.iter().any(|(_, o)| o.eq_ignore_ascii_case(n))
+                    inputs.dataset(n).is_some()
+                        || inputs.raster(n).is_some()
+                        || job.tables.iter().chain(job.outputs.iter().map(|(_, o)| o)).any(|o| o.eq_ignore_ascii_case(n))
                 };
                 let free = numbered(base, &suffix, taken);
                 if given.is_some() && free != name {
@@ -1729,7 +1731,9 @@ fn prepare_with(spec: &ToolSpec, meta: &Meta, inputs: &dyn Inputs, params: &Valu
         shortened |= given.is_some() && base.chars().count() > room;
         let name: String = base.chars().take(room).chain(SUFFIX.chars()).collect();
         let taken = |n: &str| {
-            inputs.dataset(n).is_some() || inputs.raster(n).is_some() || job.outputs.iter().any(|(_, o)| o.eq_ignore_ascii_case(n))
+            inputs.dataset(n).is_some()
+                || inputs.raster(n).is_some()
+                || job.tables.iter().chain(job.outputs.iter().map(|(_, o)| o)).any(|o| o.eq_ignore_ascii_case(n))
         };
         let free = numbered(base, SUFFIX, taken);
         if given.is_some() && free != name {
@@ -2851,7 +2855,7 @@ fn block_name(output: &str, bytes: &[u8], block: &std::ops::Range<usize>, given:
     let line = line.split(|&b| b == b'\n').next().unwrap_or_default();
     let first = first_cell(&String::from_utf8_lossy(line));
     let first = first.trim();
-    let taken = |name: &String| given.contains(name) || tables.iter().any(|t| t.eq_ignore_ascii_case(name));
+    let taken = |name: &String| given.iter().chain(tables).any(|t| t.eq_ignore_ascii_case(name));
     let name = format!("{output} {first}");
     if !first.is_empty() && !taken(&name) {
         return name;

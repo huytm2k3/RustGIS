@@ -87,6 +87,24 @@ impl Inputs for TakenNames<'_> {
     }
 }
 
+/// The fixture with one standalone table that isn't given as a dataset.
+struct TableOnly<'a>(&'a Fixture, &'a str);
+
+impl Inputs for TableOnly<'_> {
+    fn table_names(&self) -> Vec<String> {
+        vec![self.1.to_string()]
+    }
+    fn dataset(&self, layer: &str) -> Option<&Dataset> {
+        self.0.dataset(layer)
+    }
+    fn selection(&self, _: &str) -> &[usize] {
+        &[]
+    }
+    fn raster(&self, layer: &str) -> Option<RasterInput<'_>> {
+        self.0.raster(layer)
+    }
+}
+
 /// The fixture, or `None` (the test is skipped) when no runner is installed: set
 /// `RUSTGIS_GEOLIBRE` to a `geolibre` executable, or put one on PATH, to run these.
 fn setup() -> Option<Fixture> {
@@ -258,6 +276,11 @@ fn outputs_are_named_by_the_output_field() {
     let near = prepare_with(&spec2, &meta2, &fl, &params).unwrap();
     let first = &near.outputs[0].1;
     assert!(first.ends_with("x streams 2") && first.chars().count() == MAX_OUTPUT_NAME, "{first}");
+    // A table the run can't read as an input (its geometry in another system) is no less taken (#5183).
+    let other = TableOnly(&f, "Kept streams");
+    let params = rustgis_analysis::resolve_params(&spec2, &json!({"dem": "dem", "output": "Kept"})).unwrap();
+    let kept = prepare_with(&spec2, &meta2, &other, &params).unwrap();
+    assert_eq!(kept.outputs.iter().map(|(_, n)| n.as_str()).collect::<Vec<_>>(), ["Kept streams 2", "Kept basins"]);
     assert_eq!(numbered("a", "", |n| ["a", "a 2"].contains(&n)), "a 3");
     assert_eq!(numbered(&"y".repeat(200), "", |n| n.chars().all(|c| c == 'y')).chars().count(), MAX_OUTPUT_NAME);
 
@@ -4384,6 +4407,8 @@ fn a_report_table_keeps_off_the_projects_tables() {
     };
     assert_eq!(name(b"term,x\n", &[]), "r term");
     assert_eq!(name(b"term,x\n", &["R Term"]), "r 2");
+    let given = ["r".into(), "r Term".into()];
+    assert_eq!(block_name("r", b"term,x\n", &(0..7), &given, &[]), "r 3", "two blocks differing only in case");
     assert_eq!(name(b"term,x\n", &["r term", "r 2"]), "r 3");
     assert_eq!(name(b"\"term, label\",x\r\n", &[]), "r term, label");
     assert_eq!(name(b"\"a \"\"b\"\"\",x\n", &[]), "r a \"b\"");
