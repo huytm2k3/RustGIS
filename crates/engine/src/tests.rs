@@ -19094,6 +19094,13 @@ fn workflows_on_a_streamed_layer_say_how_much_they_looked_at() {
             assert_eq!(said.len(), usize::from(stream), "{command}: {said:?}");
             assert!(said.iter().all(|t| t.contains("were considered") && t.contains("definition query keeps")), "{command}: {said:?}");
         }
+        // Several partly-read layers, filtered or not, are one notice.
+        s.run("layer.addData", &json!({"path": points.display().to_string(), "stream": stream})).unwrap();
+        let v = view_of(&mut s, rustgis_geom::Extent::new(view[0], view[1], view[2], view[3]));
+        crate::render::render_png(s.map_mut(), &v).unwrap();
+        let said = run(&mut s, "analysis.neighborhood", json!({"lon": 30, "lat": 20, "radius": 1_000_000}));
+        assert_eq!(said.len(), usize::from(stream), "{said:?}");
+        assert!(said.iter().all(|t| t.starts_with("2 streamed layers were searched")), "{said:?}");
         s.map_mut().layer_mut(id).unwrap().definition_query = None;
         s.map_mut().layer_mut(id).unwrap().selection = vec![0, 1, 2, 60, 61, 62];
         let said = run(&mut s, "analysis.interpolate", json!({"layer": id, "field": "i", "cellSize": 2}));
