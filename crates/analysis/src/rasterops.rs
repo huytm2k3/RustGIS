@@ -866,8 +866,20 @@ pub fn count_outside(primary: &Raster, expr: &str, extras: &[ExtraBand<'_>], res
     if w == 0 || others.is_empty() {
         return Ok(0);
     }
-    let mut read = vec![false; primary.band_count()];
-    Expr::parse_with_extras(expr, &primary.name, read.len(), extras)?.mark_bands(&mut read);
+    let bands = primary.band_count();
+    let mut read = vec![false; bands.saturating_add(extras.len())];
+    Expr::parse_with_extras(expr, &primary.name, bands, extras)?.mark_bands(&mut read);
+    // A band of `primary` quoted by its name is read through `extras`.
+    for (slot, extra) in extras.iter().enumerate() {
+        let quoted = primary.bands.get(extra.band).is_some_and(|b| std::ptr::eq(b.data.as_slice(), extra.data));
+        if quoted
+            && read.get(bands + slot).copied().unwrap_or(false)
+            && let Some(r) = read.get_mut(extra.band)
+        {
+            *r = true;
+        }
+    }
+    read.truncate(bands);
     let count = AtomicUsize::new(0);
     let threads = crate::parallel::threads_for_rows(h, w.saturating_mul(h).saturating_mul(10), 0);
     crate::control::uncounted(|| {

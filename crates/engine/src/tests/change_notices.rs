@@ -206,9 +206,11 @@ fn band_math_outside_cells_ask_a_value_only_of_the_bands_read() {
     let bands = vec![vec![10.0; 400], second];
     let two = Raster::new("two", 20, 20, bands, gt, Crs::WebMercator, Some(f64::from(NODATA)), ColorHint::Gray, "Float32").unwrap();
     s.map_mut().add_raster("two", rustgis_map::raster::RasterLayer::from_path(two, "two.tif".to_string()));
-    for (expr, expected) in
-        [("b1 + 'after_half'", Some("two: 200 cells outside after_half left without a value")), ("b2 + 'after_half'", None)]
-    {
+    for (expr, expected) in [
+        ("b1 + 'after_half'", Some("two: 200 cells outside after_half left without a value")),
+        ("b2 + 'after_half'", None),
+        ("'two'.b2 + 'after_half'", None),
+    ] {
         let mark = s.notice_mark();
         s.run("raster.function", &json!({"layer": "two", "function": "bandMath", "expression": expr, "name": expr})).unwrap();
         let said: Vec<String> =
