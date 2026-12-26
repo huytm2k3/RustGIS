@@ -7232,6 +7232,13 @@ mod tests {
         // What was typed for the first is still there.
         select(&mut h, "Countries");
         assert_eq!(text(&h), "pop_est > 50000000");
+        // And still there after the menu is closed and opened again, frames apart.
+        h.get_by_label("Display Filters").click();
+        h.run_steps(5);
+        assert!(h.query_by_role(Role::TextInput).is_none(), "the menu is closed");
+        h.get_by_label("Display Filters").click();
+        h.run();
+        assert_eq!(text(&h), "pop_est > 50000000");
     }
 
     /// A menu that closes on a pick marks its current choice with a dot before the label, without
