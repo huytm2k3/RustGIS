@@ -1066,6 +1066,9 @@ mod desktop {
         let extension = match (last.rsplit_once('.'), cloud) {
             (Some((_, e)), _) if matches!(e.to_ascii_lowercase().as_str(), "las" | "laz") => e.to_string(),
             (_, Some(cloud)) => cloud.to_string(),
+            // A GeoTIFF under another name is saved as one: `stac.addMosaic` and the raster
+            // readers know it by `.tif` or `.tiff` (#5183).
+            (Some((_, e)), None) if ["cog", "geotiff", "gtiff"].iter().any(|t| e.eq_ignore_ascii_case(t)) => "tif".into(),
             (Some((_, e)), None) if !e.is_empty() && e.len() <= 8 => e.to_string(),
             _ if media.contains("tiff") => "tif".into(),
             _ => "dat".into(),
@@ -1927,6 +1930,16 @@ mod desktop {
                 let why = download_work(&s, &p).err().expect("an unreadable anonymous flag took a connection");
                 assert!(why.contains("anonymous must be true or false"), "{unreadable}: {why}");
             }
+        }
+
+        /// A GeoTIFF named `.cog` or `.geotiff` is saved as `.tif`, which the mosaic takes (#5183).
+        #[test]
+        fn a_geotiff_under_another_extension_is_saved_as_tif() {
+            for href in ["https://x.org/t.cog", "https://x.org/t.GeoTIFF?sig=1", "https://x.org/t.gtiff"] {
+                let (name, _) = super::file_name("t", href, "image/tiff; application=geotiff");
+                assert!(name.ends_with(".tif"), "{href}: {name}");
+            }
+            assert!(super::file_name("t", "https://x.org/t.tiff", "").0.ends_with(".tiff"));
         }
 
         #[test]
