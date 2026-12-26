@@ -65,6 +65,9 @@ pub(crate) fn layers_for_styles(s: &mut Session, text: &str) -> Result<Vec<Layer
 pub(crate) fn add_within(s: &mut Session, text: &str, reach: Reach, p: &Value) -> CmdResult {
     crate::project::check_format(text, "layer file")?;
     let mut file = read(text)?;
+    if !crate::project::requires(text, "layer file", crate::project::PARQUET_GEOMETRY_COLUMN)? {
+        crate::project::clear_legacy_parquet_tables(&mut file.layers);
+    }
     let label_notices = crate::project::label_losses::group_file_notices(text, &file.layers, outermost(&file), true, false);
     let effect_notices = crate::project::label_losses::effect_notices(file.layers.iter());
     let picture_notices = crate::project::picture_notices(&file.layers, []);

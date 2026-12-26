@@ -642,6 +642,9 @@ fn import_maps(s: &mut Session, p: &Value) -> CmdResult {
                 super::connections::restore_active(s);
                 return Err("a map file cannot contain runtime GeoLibre download reservations".into());
             }
+            if !crate::project::requires(&text, "map file", crate::project::PARQUET_GEOMETRY_COLUMN)? {
+                crate::project::clear_legacy_parquet_tables(&mut m.layers);
+            }
             if let Some(d) = dir.as_deref().and_then(Path::to_str) {
                 crate::project::resolve_file_paths(d, m.file_paths_mut());
             }

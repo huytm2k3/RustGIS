@@ -301,3 +301,44 @@ fn a_geoparquet_read_otherwise_than_it_is_keeps_no_record() {
     }
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// Layer files, map files and offline areas saved without `parquet-geometry-column` clear an unused
+/// `source.table` as a project does, and read the main column (#5341).
+#[test]
+fn legacy_layer_and_map_files_read_the_main_column() {
+    let dir = std::env::temp_dir().join(format!("rustgis-parquet-legacy-files-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("buildings.parquet");
+    std::fs::write(&path, buildings(false)).unwrap();
+    let mut s = Session::new(Project::default());
+    s.run("layer.addData", &json!({"path": path, "layer": "centroid", "stream": true})).unwrap();
+    let id = s.map().layers.iter().find(|l| l.is_streamed()).unwrap().id;
+    let layer = serde_json::to_value(s.map().layer(id).unwrap()).unwrap();
+    let mut map = serde_json::to_value(s.map()).unwrap();
+    map["format"] = json!(2);
+    // Each as saved before the capability: no `requires` for the column, a value in `source.table`.
+    let group = json!({"format": 2, "requires": ["layer-group"], "groups": [], "layers": [layer.clone()]});
+    let files = [
+        ("layer.addLayerFile", "one.rgislyr", layer),
+        ("layer.addLayerFile", "group.rgislyr", group),
+        ("map.import", "map.rgismap", map.clone()),
+    ];
+    for (command, name, file) in files {
+        let file_path = dir.join(name);
+        std::fs::write(&file_path, file.to_string()).unwrap();
+        let mut t = Session::new(Project::default());
+        t.run(command, &json!({"path": file_path})).unwrap_or_else(|e| panic!("{name}: {e}"));
+        let added = t.project.maps.iter().flat_map(|m| &m.layers).find(|l| l.is_streamed()).unwrap_or_else(|| panic!("{name}"));
+        assert_eq!(added.source.as_ref().unwrap().table, None, "{name}");
+        assert_eq!(first_point(&added.load_all().unwrap()), (1.0, 2.0), "{name}");
+    }
+    let mut project = serde_json::to_value(&s.project).unwrap();
+    project.as_object_mut().unwrap().remove("requires");
+    project["offline_areas"] = json!([{"id": "0123456789abcdef0123456789abcdef", "name": "A", "map": "Map", "extent": {"min_x": 0.0, "min_y": 0.0, "max_x": 50.0, "max_y": 50.0},
+        "created": 1.0, "data": map}]);
+    let mut t = Session::new(Project::default());
+    t.run("project.openText", &json!({"text": project.to_string()})).unwrap();
+    let held = &t.project.offline_areas[0].data.layers;
+    assert_eq!(held.iter().filter_map(|l| l.source.as_ref()).map(|source| source.table.as_deref()).collect::<Vec<_>>(), [None], "{held:?}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
