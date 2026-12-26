@@ -651,18 +651,35 @@ fn refresh(s: &mut Session, p: &Value) -> CmdResult {
     if moved > 0 {
         s.notify(format!("{moved} saved label move(s) reset in refreshed service layers"), false);
     }
+    // One notice for the kind: a query removed beside a setting kept is named in the same one.
     if !kept_unread.is_empty() {
-        let items = kept_unread
-            .iter()
-            .map(|(layer, e)| {
-                crate::notice_text::NoticeText::format("{layer}: {error}", [("layer", layer.clone().into()), ("error", e.clone().into())])
-            })
-            .collect();
-        let text = crate::notice_text::NoticeText::format(
-            "Definition queries or display filters that can't be read on a cut-short answer were kept and aren't applied: {layers}",
-            [("layers", crate::notice_text::NoticeText::list_capped(items))],
-        );
+        let list = |entries: &[(String, String)]| {
+            let items = entries
+                .iter()
+                .map(|(layer, e)| {
+                    crate::notice_text::NoticeText::format(
+                        "{layer}: {error}",
+                        [("layer", layer.clone().into()), ("error", e.clone().into())],
+                    )
+                })
+                .collect();
+            crate::notice_text::NoticeText::list_capped(items)
+        };
+        let count = ("count", kept_unread.len().to_string().into());
+        let kept = ("layers", list(&kept_unread));
+        let text = if dropped_queries.is_empty() {
+            crate::notice_text::NoticeText::format(
+                "{count} definition queries or display filter sets that can't be read on a cut-short answer were kept and aren't applied: {layers}",
+                [count, kept],
+            )
+        } else {
+            crate::notice_text::NoticeText::format(
+                "{count} definition queries or display filter sets that can't be read on a cut-short answer were kept and aren't applied: {layers}. {removed_count} definition queries that can't be read on the reloaded fields were removed: {removed}",
+                [count, kept, ("removed_count", dropped_queries.len().to_string().into()), ("removed", list(&dropped_queries))],
+            )
+        };
         s.notify_loss(rustgis_data::loss::LossCode::AssumedNoQuery, text);
+        dropped_queries.clear();
     }
     match dropped_queries.as_slice() {
         [] => {}
@@ -926,6 +943,40 @@ mod tests {
             assert_eq!(said.contains(&rustgis_data::loss::LossCode::DroppedDisplayFilter), !kept, "{said:?}");
             assert!(said.contains(&rustgis_data::loss::LossCode::AssumedNoQuery), "{said:?}");
         }
+    }
+
+    /// One refresh that removes a query on a whole answer and keeps one on a cut answer says so in
+    /// one notice.
+    #[test]
+    fn refresh_names_removed_and_kept_queries_in_one_notice() {
+        let url = "https://group-none757.example.org/collections";
+        let answer = |matched: u32| {
+            json!({"type": "FeatureCollection", "numberMatched": matched, "numberReturned": 1, "features": [{
+                "type": "Feature", "geometry": {"type": "Point", "coordinates": [1, 2]}, "properties": {"other": 1}
+            }]})
+            .to_string()
+        };
+        let mut s = Session::new(crate::Project::default());
+        let mut p = json!({"url": url, "type": "ogcapi", "text": document(&["cut", "whole"]).to_string()});
+        p["responses"] = answers(&mut s, &p, &features());
+        let imported = s.run("service.import", &p).unwrap();
+        for id in imported["layers"].as_array().unwrap() {
+            let layer = s.map_mut().layer_mut(id.as_u64().unwrap() as u32).unwrap();
+            layer.definition_query = Some("collection = 'any'".into());
+        }
+        let mut q = json!({"url": url, "group": imported["group"], "text": document(&["cut", "whole"]).to_string()});
+        let mut responses = answers(&mut s, &q, &answer(1));
+        responses[0]["text"] = json!(answer(5));
+        q["responses"] = responses;
+        let mark = s.notice_mark();
+        s.run("service.refresh", &q).unwrap();
+        let said: Vec<_> = s
+            .notices_since(mark)
+            .iter()
+            .filter(|n| n.loss() == Some(rustgis_data::loss::LossCode::AssumedNoQuery))
+            .map(|n| n.text.clone())
+            .collect();
+        assert!(matches!(said.as_slice(), [t] if t.contains("kept") && t.contains("removed")), "{said:?}");
     }
 
     #[test]
