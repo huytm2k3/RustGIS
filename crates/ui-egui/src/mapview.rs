@@ -2390,7 +2390,11 @@ fn paint_map(app: &mut RustGisApp, ui: &mut Ui, rect: Rect, ppp: f32, time: f64)
                 for error in f.tile_errors.drain(..) {
                     say_tile_error(&mut app.map.tile_errors, &mut app.session, error);
                 }
-                say_once(&mut app.map.tile_errors, &mut app.session, f.elevation.drain(..));
+                // Not from a scene standing in while the changed map is drawn: its layer may be
+                // gone, and would take the kind of the one in its place.
+                if app.map.key.is_some_and(|k| (k.rev, k.map) == (key.rev, key.map)) {
+                    say_once(&mut app.map.tile_errors, &mut app.session, f.elevation.drain(..));
+                }
                 // A layer no longer drawn live (its style turned out to draw more than raster
                 // tiles): the map is drawn again, as tiles arriving would draw it.
                 if declined && app.map.live_rev.take().is_some() {
