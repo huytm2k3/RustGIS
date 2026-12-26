@@ -496,7 +496,8 @@ fn refresh(s: &mut Session, p: &Value) -> CmdResult {
     let mut dropped_queries: Vec<(String, String)> = Vec::new();
     let mut dropped_filters: Vec<(String, usize, String)> = Vec::new();
     // Queries and filters that don't read on a cut answer, whose fields may be in what it left out.
-    let mut kept_unread: Vec<(String, String)> = Vec::new();
+    let mut kept_queries: Vec<(String, String)> = Vec::new();
+    let mut kept_filters: Vec<(String, usize, String)> = Vec::new();
     let mut singled = Vec::new();
     let mut size_cleared = Vec::new();
     let mut heat_cleared = Vec::new();
@@ -602,7 +603,7 @@ fn refresh(s: &mut Session, p: &Value) -> CmdResult {
             }
             if let Some(e) = layer.definition_query.as_deref().and_then(|q| rustgis_data::query::parse_fields(q, &layer.dataset).err()) {
                 if partial {
-                    kept_unread.push((name.clone(), e));
+                    kept_queries.push((name.clone(), e));
                 } else {
                     dropped_queries.push((name.clone(), e));
                     layer.definition_query = None;
@@ -622,7 +623,7 @@ fn refresh(s: &mut Session, p: &Value) -> CmdResult {
             });
             if let Some(e) = first_filter_err {
                 if partial {
-                    kept_unread.push((name.clone(), e));
+                    kept_filters.push((name.clone(), bad_filters, e));
                 } else {
                     dropped_filters.push((name.clone(), bad_filters, e));
                 }
@@ -651,35 +652,51 @@ fn refresh(s: &mut Session, p: &Value) -> CmdResult {
     if moved > 0 {
         s.notify(format!("{moved} saved label move(s) reset in refreshed service layers"), false);
     }
-    // One notice for the kind: a query removed beside a setting kept is named in the same one.
-    if !kept_unread.is_empty() {
-        let list = |entries: &[(String, String)]| {
-            let items = entries
-                .iter()
-                .map(|(layer, e)| {
-                    crate::notice_text::NoticeText::format(
-                        "{layer}: {error}",
-                        [("layer", layer.clone().into()), ("error", e.clone().into())],
-                    )
-                })
-                .collect();
-            crate::notice_text::NoticeText::list_capped(items)
-        };
-        let count = ("count", kept_unread.len().to_string().into());
-        let kept = ("layers", list(&kept_unread));
+    // One notice for each kind: a setting removed beside one kept is named in the same one.
+    let list = |items: Vec<(String, String)>| {
+        let items = items
+            .into_iter()
+            .map(|(layer, e)| crate::notice_text::NoticeText::format("{layer}: {error}", [("layer", layer.into()), ("error", e.into())]))
+            .collect();
+        crate::notice_text::NoticeText::list_capped(items)
+    };
+    if !kept_queries.is_empty() {
+        let count = ("count", kept_queries.len().to_string().into());
+        let kept = ("layers", list(std::mem::take(&mut kept_queries)));
         let text = if dropped_queries.is_empty() {
             crate::notice_text::NoticeText::format(
-                "{count} definition queries or display filter sets that can't be read on a cut-short answer were kept and aren't applied: {layers}",
+                "{count} definition queries that can't be read on a cut-short answer were kept and aren't applied: {layers}",
                 [count, kept],
             )
         } else {
+            let removed_count = ("removed_count", dropped_queries.len().to_string().into());
+            let removed = ("removed", list(std::mem::take(&mut dropped_queries)));
             crate::notice_text::NoticeText::format(
-                "{count} definition queries or display filter sets that can't be read on a cut-short answer were kept and aren't applied: {layers}. {removed_count} definition queries that can't be read on the reloaded fields were removed: {removed}",
-                [count, kept, ("removed_count", dropped_queries.len().to_string().into()), ("removed", list(&dropped_queries))],
+                "{count} definition queries that can't be read on a cut-short answer were kept and aren't applied: {layers}. {removed_count} that can't be read on the reloaded fields were removed: {removed}",
+                [count, kept, removed_count, removed],
             )
         };
         s.notify_loss(rustgis_data::loss::LossCode::AssumedNoQuery, text);
-        dropped_queries.clear();
+    }
+    if !kept_filters.is_empty() {
+        let total = |filters: &[(String, usize, String)]| filters.iter().map(|(_, n, _)| *n).sum::<usize>().to_string();
+        let named = |filters: Vec<(String, usize, String)>| list(filters.into_iter().map(|(layer, _, e)| (layer, e)).collect());
+        let count = ("count", total(&kept_filters).into());
+        let kept = ("layers", named(std::mem::take(&mut kept_filters)));
+        let text = if dropped_filters.is_empty() {
+            crate::notice_text::NoticeText::format(
+                "{count} display filter(s) that can't be read on a cut-short answer were kept and aren't applied: {layers}",
+                [count, kept],
+            )
+        } else {
+            let removed_count = ("removed_count", total(&dropped_filters).into());
+            let removed = ("removed", named(std::mem::take(&mut dropped_filters)));
+            crate::notice_text::NoticeText::format(
+                "{count} display filter(s) that can't be read on a cut-short answer were kept and aren't applied: {layers}. {removed_count} that can't be read on the reloaded fields were removed: {removed}",
+                [count, kept, removed_count, removed],
+            )
+        };
+        s.notify_loss(rustgis_data::loss::LossCode::DroppedDisplayFilter, text);
     }
     match dropped_queries.as_slice() {
         [] => {}
@@ -926,22 +943,24 @@ mod tests {
             let old = imported["layers"][0].as_u64().unwrap() as u32;
             let layer = s.map_mut().layer_mut(old).unwrap();
             layer.definition_query = Some("collection = 'any'".into());
-            layer.display_filters = vec![rustgis_map::effects::DisplayFilter {
+            let filter = rustgis_map::effects::DisplayFilter {
                 name: "Named".into(),
                 min_scale: None,
                 max_scale: None,
                 where_: "collection = 'any'".into(),
-            }];
+            };
+            layer.display_filters = vec![filter.clone(), filter];
             let mut q = json!({"url": url, "group": imported["group"], "text": document(&["old"]).to_string()});
             q["responses"] = answers(&mut s, &q, &answer);
             let mark = s.notice_mark();
             s.run("service.refresh", &q).unwrap();
             let layer = s.map().layer(old).unwrap();
             assert_eq!(layer.definition_query.is_some(), kept);
-            assert_eq!(layer.display_filters.len(), usize::from(kept));
-            let said: Vec<_> = s.notices_since(mark).iter().filter_map(|n| n.loss()).collect();
-            assert_eq!(said.contains(&rustgis_data::loss::LossCode::DroppedDisplayFilter), !kept, "{said:?}");
-            assert!(said.contains(&rustgis_data::loss::LossCode::AssumedNoQuery), "{said:?}");
+            assert_eq!(layer.display_filters.len(), if kept { 2 } else { 0 });
+            let said = |code| s.notices_since(mark).iter().find(|n| n.loss() == Some(code)).map(|n| n.text.clone()).unwrap_or_default();
+            assert!(said(rustgis_data::loss::LossCode::AssumedNoQuery).contains("definition quer"));
+            let filters = said(rustgis_data::loss::LossCode::DroppedDisplayFilter);
+            assert!(filters.contains("2 display filter(s)") && filters.contains("kept") == kept, "{filters}");
         }
     }
 
