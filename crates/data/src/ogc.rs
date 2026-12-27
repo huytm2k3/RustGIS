@@ -5058,7 +5058,10 @@ impl Pages {
         // feature type lacks the property), drop that sort before any rows are held and start
         // over cleanly, noting once that the address's sort wasn't applied. Once rows are
         // already held, keep them and stop with a loss notice rather than holding a second copy.
-        if is_get_feature(&self.url)
+        // A refused count (`RESULTTYPE=hits`) says nothing is missing: it is left to say only that
+        // the total couldn't be read.
+        if !matches!(self.phase, Phase::WfsHits { .. })
+            && is_get_feature(&self.url)
             && let Some(sort_by) = query_value(&self.url, "SORTBY")
             && query_value(&self.next, "SORTBY").is_some()
             && wfs_sort_refused(&answer, sort_by)
@@ -9652,6 +9655,28 @@ mod tests {
         let [note] = &note[..] else { panic!("{note:?}") };
         assert_eq!(note.loss, None, "{note:?}");
         assert!(note.text.contains("sort") && note.text.contains("wasn't applied"), "{note:?}");
+    }
+
+    /// A refused `RESULTTYPE=hits` request after a sorted page leaves no rows known to be missing:
+    /// the rows are kept with a plain notice, not a loss (#6005).
+    #[test]
+    fn wfs_refused_hits_request_of_a_sorted_read_is_not_a_loss() {
+        let url = "https://x.org/wfs?SERVICE=WFS&VERSION=2.0.0&REQUEST=GetFeature&TYPENAMES=roads&COUNT=50000&sortBy=road_id";
+        let exception = br#"<ows:ExceptionReport version="2.0.0" xmlns:ows="http://www.opengis.net/ows/1.1">
+            <ows:Exception exceptionCode="InvalidParameterValue" locator="sortBy"/></ows:ExceptionReport>"#;
+        for refusal in [Err("http status: 400".to_string()), Ok(exception.to_vec())] {
+            let (bytes, note) = super::join_pages(url, 100, |u| match (query_value(u, "RESULTTYPE"), query_value(u, "STARTINDEX")) {
+                (None, None) => Ok(br#"{"features":[{"id":"roads.9"},{"id":"roads.8"}]}"#.to_vec()),
+                (Some("hits"), _) => refusal.clone(),
+                _ => panic!("unexpected request: {u}"),
+            })
+            .unwrap();
+            let doc: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+            assert_eq!(doc["features"].as_array().unwrap().len(), 2);
+            let [note] = &note[..] else { panic!("{note:?}") };
+            assert_eq!(note.loss, None, "{note:?}");
+            assert!(note.text.contains("total couldn't be read"), "{note:?}");
+        }
     }
 
     /// When a WFS address's `sortBy` is refused after earlier sorted rows were collected, the
