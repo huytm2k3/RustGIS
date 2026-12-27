@@ -1386,10 +1386,16 @@ impl Layout {
                         // was on the page: a later size change then moves none of them.
                         if !points.is_empty() {
                             let placed: Vec<_> = points.iter().map(|(u, v)| (e.x + u * e.w, e.y + v * e.h)).collect();
-                            let ((x, y, w, h), across) = curve_box(&placed);
-                            (e.x, e.y) = (x.clamp(-5000.0, 5000.0), y.clamp(-5000.0, 5000.0));
-                            (e.w, e.h) = (w.clamp(MIN_ELEMENT_MM, 5000.0), h.clamp(MIN_ELEMENT_MM, 5000.0));
-                            *points = across;
+                            let ((x, y, w, h), _) = curve_box(&placed);
+                            let (cx, cy) = (x.clamp(-5000.0, 5000.0), y.clamp(-5000.0, 5000.0));
+                            let (cw, ch) =
+                                ((x + w - cx).max(w).clamp(MIN_ELEMENT_MM, 5000.0), (y + h - cy).max(h).clamp(MIN_ELEMENT_MM, 5000.0));
+                            (e.x, e.y, e.w, e.h) = (cx, cy, cw, ch);
+                            *points = placed
+                                .iter()
+                                .map(|(px, py)| (((px - cx) / cw).clamp(0.0, 1.0), ((py - cy) / ch).clamp(0.0, 1.0)))
+                                .collect();
+                            clamp_line_points(points);
                         }
                     }
                 }

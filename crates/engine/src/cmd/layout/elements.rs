@@ -1994,8 +1994,8 @@ mod tests {
         (s, frame)
     }
 
-    /// A curve's two points the shortest distance apart are kept as that through rounding, while a
-    /// size that does bring them together is refused (#6011).
+    /// A curve's two points the shortest distance apart are kept as that through rounding, can still
+    /// be straightened, and refuse a size that does bring them together (#6011).
     #[test]
     fn a_curve_keeps_its_closest_points_at_the_same_size() {
         let (mut s, _) = layout_session();
@@ -2005,6 +2005,12 @@ mod tests {
         s.run("layout.update", &json!({"element": id, "w": w})).unwrap();
         let err = s.run("layout.update", &json!({"element": id, "w": w / 2.0})).unwrap_err();
         assert!(err.contains("same place"), "{err}");
+        // Straightening the same curve accepts the same rounding slack as resizing.
+        s.run("layout.update", &json!({"element": id, "points": null})).unwrap();
+        let e = s.project.layouts[0].element(id).unwrap();
+        let ElementKind::Line { points, .. } = &e.kind else { panic!("a line") };
+        assert!(points.is_empty());
+        assert!((e.w - rustgis_map::layout::MIN_ELEMENT_MM).abs() < 1e-9, "w = {}", e.w);
     }
 
     /// A curve whose box would start past 5000 mm is refused, as one past -5000 mm is (#6011).
