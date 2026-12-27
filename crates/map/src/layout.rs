@@ -1380,7 +1380,18 @@ impl Layout {
                 }
                 ElementKind::Line { width, points, .. } => {
                     *width = finite_or(*width, 1.0).clamp(0.1, 50.0);
-                    cut |= clamp_line_points(points);
+                    if clamp_line_points(points) {
+                        cut = true;
+                        // The box is what the curve through the points left takes, each where it
+                        // was on the page: a later size change then moves none of them.
+                        if !points.is_empty() {
+                            let placed: Vec<_> = points.iter().map(|(u, v)| (e.x + u * e.w, e.y + v * e.h)).collect();
+                            let ((x, y, w, h), across) = curve_box(&placed);
+                            (e.x, e.y) = (x.clamp(-5000.0, 5000.0), y.clamp(-5000.0, 5000.0));
+                            (e.w, e.h) = (w.clamp(MIN_ELEMENT_MM, 5000.0), h.clamp(MIN_ELEMENT_MM, 5000.0));
+                            *points = across;
+                        }
+                    }
                 }
                 // A picture's file `picture_source_kept` doesn't keep (only a hand-edited one) is
                 // dropped.

@@ -3745,3 +3745,24 @@ fn a_files_curve_points_are_held_to_their_limits() {
     assert_eq!(read(vec![(0.2, 0.2); 5]).0, [], "one place is no curve");
     assert_eq!(read((0..40).map(|i| (f64::from(i) / 40.0, 0.5)).collect()).0.len(), LINE_POINTS.1);
 }
+
+/// Points a file's curve lost or had moved leave a box fitted to what is left, each kept point where
+/// it was on the page, so a later size change doesn't move them (#6011).
+#[test]
+fn a_cut_curve_gets_the_box_of_the_points_kept() {
+    let points: Vec<_> = (0..=LINE_POINTS.1).map(|i| (i as f64 / LINE_POINTS.1 as f64, 0.5)).collect();
+    let mut l = Layout::new("Layout", 100.0, 80.0);
+    let kind = ElementKind::Line { color: Rgba::rgb(0, 0, 0), width: 1.0, dir: LineDir::Falling, head: LineHead::None, dash: None, points };
+    let id = l.add("Line", (10.0, 10.0, 64.0, 30.0), kind);
+    assert_eq!(l.clamp().elements_cut, 1);
+    let e = l.element(id).unwrap();
+    let ElementKind::Line { points, .. } = &e.kind else { panic!("a line") };
+    let placed: Vec<_> = points.iter().map(|(u, v)| (e.x + u * e.w, e.y + v * e.h)).collect();
+    assert_eq!(placed.len(), LINE_POINTS.1);
+    for (i, p) in placed.iter().enumerate() {
+        assert!((p.0 - (10.0 + 2.0 * i as f64)).abs() < 1e-9 && (p.1 - 25.0).abs() < 1e-9, "{i}: {p:?}");
+    }
+    assert!((e.w - 62.0).abs() < 1e-9 && (e.h - LINE_BOX_MM).abs() < 1e-9, "{} x {}", e.w, e.h);
+    // Read again, nothing more changes.
+    assert_eq!(l.clamp().elements_cut, 0);
+}
