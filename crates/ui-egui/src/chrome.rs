@@ -172,7 +172,8 @@ pub fn header(app: &mut RustGisApp, ui: &mut Ui) {
                 // Title: centred when it fits, otherwise in the free gap; the map name and then the
                 // project name drop out when there is no room.
                 let title = crate::i18n::shaped(&format!("{}{}", app.session.project.name, if app.session.dirty() { " •" } else { "" }));
-                let sub = format!("  —  {}", app.session.map().name);
+                // The name alone is shaped: the separator stays on the project name's side of it.
+                let sub = format!("  —  {}", crate::i18n::shaped(&app.session.map().name));
                 let (title_w, sub_w) = (text_w(ui, &title, semibold(12.5)), text_w(ui, &sub, regular(12.0)));
                 let (a, b) = (qat_end + 8.0, sr.min.x - 16.0);
                 if b > a {

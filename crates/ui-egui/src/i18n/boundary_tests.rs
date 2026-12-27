@@ -311,6 +311,37 @@ fn kept_text_is_shaped_only_in_a_right_to_left_interface() {
     assert_eq!(from_shown, shown, "a display form is not shaped twice");
 }
 
+/// The title bar shapes the map name after the project's as it does the project's (#5183).
+#[test]
+fn the_title_bar_shapes_the_map_name_in_a_right_to_left_interface() {
+    let mut app = persian();
+    let name = "نقشه GeoPackage";
+    app.session.map_mut().name = name.into();
+    let mut h = egui_kittest::Harness::builder().allow_missing_glyphs().with_size(egui::vec2(1400.0, 40.0)).build_ui_state(
+        |ui, app: &mut RustGisApp| {
+            set_current(fa());
+            crate::chrome::header(app, ui);
+        },
+        app,
+    );
+    h.run();
+    let painted: Vec<String> = h
+        .output()
+        .shapes
+        .iter()
+        .filter_map(|s| match &s.shape {
+            egui::Shape::Text(t) => Some(t.galley.text().to_string()),
+            _ => None,
+        })
+        .collect();
+    let shown = shaped(name);
+    set_current(Lang::EN);
+    assert_ne!(shown, name);
+    // The separator stays first, beside the project's name.
+    let want = format!("  —  {shown}");
+    assert!(painted.contains(&want), "{painted:?}");
+}
+
 /// An error a dialog shows is redacted, which keeps it in logical order, and painted as before.
 #[test]
 fn a_dialog_error_is_painted_in_display_form() {
