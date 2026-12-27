@@ -3174,6 +3174,7 @@ impl Transformer {
     pub fn from_merc(&self, c: Coord) -> Option<Coord> {
         match &self.kind {
             Kind::Merc | Kind::Engineering => Some(c),
+            _ if !c.is_finite() => None,
             _ => self.from_lonlat(merc_to_lonlat(c)),
         }
     }
@@ -3209,6 +3210,12 @@ mod tests {
                 }
             }
             assert!(t.to_lonlat_unnoted(Coord::new(1.0, 1e12)).is_some(), "a finite one still converts");
+        }
+        for crs in [Crs::LonLat, Crs::Epsg(32632)] {
+            let t = crs.transformer().unwrap();
+            for v in [f64::INFINITY, f64::NEG_INFINITY] {
+                assert_eq!(t.from_merc(Coord::new(1_000_000.0, v)), None, "{crs:?} {v}");
+            }
         }
     }
 
