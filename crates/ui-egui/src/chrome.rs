@@ -4271,6 +4271,8 @@ mod tests {
                 h.key_press(Key::Escape);
                 h.run_steps(2);
                 assert_eq!(h.state().dialogs.open, None, "{which}, on the button {on_button}: Escape cancels");
+                let kept = (h.state().dialogs.geometry.is_some(), h.state().dialogs.repair.is_some());
+                assert_eq!(kept, (false, false), "{which}, on the button {on_button}: the form is dropped");
                 assert_eq!(h.state().session.tool, select, "{which}, on the button {on_button}: the same Escape changed the tool");
             }
         }

@@ -1454,6 +1454,9 @@ fn closed(app: &mut RustGisApp, which: &str) {
     // And so is a count still on its way (dropping it stops the worker).
     app.dialogs.matching = Default::default();
     app.dialogs.calculation = Default::default();
+    // The forms their own modules keep, as their Cancel drops them (a listing on its way with it).
+    app.dialogs.geometry = None;
+    app.dialogs.repair = None;
     if which == "addDatabase" {
         app.dialogs.b.clear();
     }
