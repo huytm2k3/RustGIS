@@ -311,14 +311,22 @@ fn kept_text_is_shaped_only_in_a_right_to_left_interface() {
     assert_eq!(from_shown, shown, "a display form is not shaped twice");
 }
 
-/// In a right-to-left interface the map name is shaped wherever it is painted: the title bar, the
-/// Layers pane's map row, the Bookmarks pane, and the map's and a layout's view tabs (#5183).
+/// In a right-to-left interface the map name is shaped wherever it is painted: the title bar (with
+/// the separator between project and map), the Layers pane's map row, the Bookmarks pane, the map's
+/// and a layout's view tabs, the Browser pane's Maps and Layouts lists, and a layout map frame's
+/// map picker (#5183).
 #[test]
 fn a_map_name_is_shaped_wherever_it_is_painted_in_a_right_to_left_interface() {
     let mut app = persian();
     let (map, layout) = ("نقشه GeoPackage", "چیدمان PDF");
     app.session.map_mut().name = map.into();
-    app.run("layout.new", json!({"name": layout})).unwrap();
+    app.run("layout.new", json!({"name": layout, "template": "map"})).unwrap();
+    let frame_id = app.session.project.layouts[0]
+        .elements
+        .iter()
+        .find(|e| matches!(e.kind, rustgis_engine::map::layout::ElementKind::MapFrame { .. }))
+        .expect("map frame in template")
+        .id;
     app.session.active_layout = None;
     app.run("bookmark.add", json!({"name": "Home"})).unwrap();
     app.ui.right_open.clear();
@@ -334,7 +342,40 @@ fn a_map_name_is_shaped_wherever_it_is_painted_in_a_right_to_left_interface() {
             app,
         );
     h.run_steps(6);
-    let painted: Vec<String> = h
+    let painted_with_pos: Vec<(f32, f32, String)> = h
+        .output()
+        .shapes
+        .iter()
+        .filter_map(|s| match &s.shape {
+            egui::Shape::Text(t) => Some((t.pos.x, t.pos.y, t.galley.text().to_string())),
+            _ => None,
+        })
+        .collect();
+    let painted: Vec<&str> = painted_with_pos.iter().map(|(_, _, text)| text.as_str()).collect();
+    let (shown_map, shown_layout) = (shaped(map), shaped(layout));
+    assert_ne!(shown_map, map);
+    let count = |list: &[&str], want: &str| list.iter().filter(|t| **t == want).count();
+    // Title bar: separator is its own text shape placed between the project name and the map name.
+    let sep = painted_with_pos.iter().find(|(_, _, text)| text == "  —  ").expect("title bar separator");
+    let title_map =
+        painted_with_pos.iter().find(|(_, y, text)| text == &shown_map && (*y - sep.1).abs() < 4.0).expect("title bar map name");
+    let title_proj = painted_with_pos
+        .iter()
+        .find(|(_, y, text)| text.starts_with("World Atlas") && (*y - sep.1).abs() < 4.0)
+        .expect("title bar project name");
+    assert!(title_proj.0 < sep.0 && sep.0 < title_map.0, "separator between project and map: {title_proj:?} {sep:?} {title_map:?}");
+    // Title bar, Layers pane's map row, map view tab and Bookmarks pane's heading, plus layout tab.
+    assert_eq!(count(&painted, &shown_map), 4, "{painted:?}");
+    assert_eq!(count(&painted, &shown_layout), 1, "{painted:?}");
+    assert_eq!(count(&painted, map) + count(&painted, layout), 0, "{painted:?}");
+
+    // Switch the left pane to Browser and open Format for the layout's map frame.
+    h.state_mut().run("ui.pane.catalog", json!({})).unwrap();
+    h.state_mut().session.active_layout = Some(0);
+    h.state_mut().layout.selected = Some(frame_id);
+    h.state_mut().run("ui.pane.format", json!({})).unwrap();
+    h.run_steps(6);
+    let next_painted: Vec<String> = h
         .output()
         .shapes
         .iter()
@@ -343,17 +384,13 @@ fn a_map_name_is_shaped_wherever_it_is_painted_in_a_right_to_left_interface() {
             _ => None,
         })
         .collect();
-    let (shown_map, shown_layout) = (shaped(map), shaped(layout));
+    let next_refs: Vec<&str> = next_painted.iter().map(String::as_str).collect();
     set_current(Lang::EN);
-    assert_ne!(shown_map, map);
-    let count = |want: &str| painted.iter().filter(|t| *t == want).count();
-    // The title bar's separator stays first, beside the project's name.
-    assert_eq!(count(&format!("  —  {shown_map}")), 1, "{painted:?}");
-    // The Layers pane's map row, the map's tab and the Bookmarks pane's heading, then the
-    // layout's tab.
-    assert_eq!(count(&shown_map), 3, "{painted:?}");
-    assert_eq!(count(&shown_layout), 1, "{painted:?}");
-    assert_eq!(count(map) + count(layout), 0, "{painted:?}");
+    // Title bar, Browser pane's map row, map view tab, and the map frame's Format picker.
+    assert_eq!(count(&next_refs, &shown_map), 4, "{next_refs:?}");
+    // Layout view tab and Browser pane's layout row.
+    assert_eq!(count(&next_refs, &shown_layout), 2, "{next_refs:?}");
+    assert_eq!(count(&next_refs, map) + count(&next_refs, layout), 0, "{next_refs:?}");
 }
 
 /// An error a dialog shows is redacted, which keeps it in logical order, and painted as before.

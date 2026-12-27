@@ -2432,8 +2432,6 @@ mod tests {
         assert_eq!(app.session.run("project.needsAttention", &Value::Null).unwrap().as_array().map(Vec::len), Some(2));
     }
 
-    /// The map's badge says how many rows need attention, only while some do, and raises their
-    /// sheet, whose actions run as the desktop pane's do, less Repair Geometry's pane.
     /// The phone's view chips shape a map's and a layout's name in a right-to-left interface, as
     /// the desktop's view tabs do (#5183).
     #[test]
@@ -2471,6 +2469,8 @@ mod tests {
         }
     }
 
+    /// The map's badge says how many rows need attention, only while some do, and raises their
+    /// sheet, whose actions run as the desktop pane's do, less Repair Geometry's pane.
     #[test]
     fn the_badge_raises_what_needs_attention_and_its_actions_run() {
         let mut held = Held::new();

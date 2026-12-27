@@ -3096,7 +3096,7 @@ fn catalog(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens) {
                         icons::paint(ui.painter(), r, "map", t.icon, t.accent);
                         let active = i == app.session.project.active_map;
                         // Dragged to another place among the maps, as its tab is (#2829).
-                        let resp = ui.selectable_label(active, m).interact(crate::widgets::reorder_sense(ui, true));
+                        let resp = ui.selectable_label(active, crate::i18n::shaped(m)).interact(crate::widgets::reorder_sense(ui, true));
                         let dragging = crate::mapview::drag_tab(ui, &resp, false, m);
                         if resp.clicked() {
                             let _ = app.run("map.activate", json!({"name": m}));
@@ -3157,7 +3157,7 @@ fn catalog(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens) {
                                         .layouts
                                         .get(app.session.active_layout.unwrap_or(usize::MAX))
                                         .is_some_and(|l| l.name == *n),
-                                    n,
+                                    crate::i18n::shaped(n),
                                 )
                                 .interact(crate::widgets::reorder_sense(ui, true));
                             let dragging = crate::mapview::drag_tab(ui, &resp, true, n);
