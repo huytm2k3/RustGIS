@@ -1955,14 +1955,14 @@ pub(super) fn publish_work(s: &Session, p: &Value) -> Result<Work, String> {
             let stale = s.geolens_map_published.get(&record.key).is_some_and(|&n| n > record.seq);
             if !stale {
                 s.geolens_map_published.insert(record.key.clone(), record.seq);
-                s.geolens_map_published
-                    .retain(|k, _| s.project.shared.iter().any(|i| i.remote.as_ref().is_some_and(|r| r.dataset_key == *k)));
-                // By the items, not the maps written: a map only stopped publishes reached has none.
-                s.geolens_datasets_published.retain(|(map, _), _| {
-                    // An item Undo took out can come back, so its record stays.
+                // An item Undo took out can come back, so its records stay.
+                let kept = |key: &str| {
                     let mut items = s.project.shared.iter().chain(&s.project.removed_shared);
-                    items.any(|i| i.remote.as_ref().is_some_and(|r| r.dataset_key == *map))
-                });
+                    items.any(|i| i.remote.as_ref().is_some_and(|r| r.dataset_key == key))
+                };
+                s.geolens_map_published.retain(|k, _| kept(k));
+                // By the items, not the maps written: a map only stopped publishes reached has none.
+                s.geolens_datasets_published.retain(|(map, _), _| kept(map));
             }
             match record.mark(s, stale) {
                 Some(i) if !stale => {
