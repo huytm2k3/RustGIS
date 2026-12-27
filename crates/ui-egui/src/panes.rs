@@ -891,7 +891,9 @@ fn filter_query(text: &str) -> String {
 /// Whether a name passes the filter `q` (from [`filter_query`]): it contains it, ignoring case
 /// and accents.
 fn filter_shows(q: &str, name: &str) -> bool {
-    q.is_empty() || rustgis_engine::plugins::TreeNode::fold(name).contains(q) || name.to_lowercase().contains(q)
+    let fold = rustgis_engine::plugins::TreeNode::fold;
+    // As typed only for a filter of accents alone, which the fold leaves nothing of.
+    q.is_empty() || if fold(q).is_empty() { name.to_lowercase().contains(q) } else { fold(name).contains(q) }
 }
 
 /// The Layers pane: the name filter and the view buttons, then the map's entry (right-click for
@@ -13953,7 +13955,11 @@ pub(crate) mod tests {
         for typed in ["arbol", "Árbol", "A\u{301}rbol"] {
             assert!(filter_shows(&filter_query(typed), "\u{c1}rboles") && filter_shows(&filter_query(typed), "A\u{301}rboles"), "{typed}");
         }
-        assert!(!filter_shows(&filter_query("\u{301}"), "Cities"), "an accent alone isn't an empty filter");
+        let accent = filter_query("\u{301}");
+        assert!(filter_shows(&accent, "A\u{301}rboles") && !filter_shows(&accent, "Arboles"), "an accent alone matches as typed");
+        assert!(!filter_shows(&accent, "Cities"), "an accent alone isn't an empty filter");
+        // A voiced kana stays itself, typed apart too, as in the table's filter.
+        assert!(!filter_shows(&filter_query("\u{304b}"), "\u{304b}\u{3099}"), "a voiced kana isn't the plain one");
     }
 
     /// The active layer follows the Layers filter (#300): a layer it hides stops being active and
