@@ -138,11 +138,12 @@ fn fetch_value(t: &rustgis_map::tiles::TileLayer, key: &str, url: String) -> Res
 /// out (#2530): its place among the map's tile layers, its name and its mask's.
 pub(super) type Outside = (usize, String, String);
 
-/// The WMS tile layers drawn at a point that would be asked there (`picked` alone, when given,
-/// and `named`, which is asked even while it isn't drawn), but whose mask leaves the point out ([`rustgis_map::Map::mask_leaves_out`]): they draw nothing
-/// there, so they aren't asked ([`outside_notice`] says so). A mask naming no polygon layer, or
-/// one streamed from its source, leaves nothing out: the layer is asked as before, as it is drawn
-/// whole in the first case.
+/// The WMS tile layers that would be asked at a point, but whose mask leaves the point out
+/// ([`rustgis_map::Map::mask_leaves_out`]): those drawn there (`picked` alone, when given), or
+/// with `named` the picked one whether it is drawn or not. They draw nothing there, so they aren't
+/// asked ([`outside_notice`] says so). A mask naming no polygon layer, or one streamed from its
+/// source, leaves nothing out: the layer is asked as before, as it is drawn whole in the first
+/// case.
 pub(super) fn outside_masks(s: &mut Session, lon: f64, lat: f64, picked: Option<usize>, named: bool) -> Vec<Outside> {
     let Some((at, m_per_px)) = merc_at(s, lon, lat) else { return Vec::new() };
     let map = s.map();
@@ -546,6 +547,11 @@ mod tests {
             assert_eq!(s.run("identify.featureInfo", &outside).unwrap(), json!({"results": []}));
             assert_eq!(asked.load(SeqCst), 3, "the service isn't asked outside the mask");
             assert_eq!(said(&s, mark), [note]);
+            // Inside the mask it is still asked: what to fetch is listed, with no notice.
+            let mark = s.notice_mark();
+            let request = json!({"layer": "Relief", "lon": 8.5, "lat": 47.5, "request": true});
+            assert!(s.run("identify.featureInfo", &request).unwrap()["url"].is_string());
+            assert!(said(&s, mark).is_empty(), "{:?}", said(&s, mark));
         }
         (s.map_mut().tiles[0].visible, s.map_mut().tiles[0].opacity) = (true, 1.0);
 
