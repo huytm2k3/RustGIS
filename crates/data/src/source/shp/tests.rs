@@ -2182,19 +2182,18 @@ fn cancel_stops_the_wait_for_the_unpack_folder_and_its_clearing() {
     let abandoned = root.join("zip-shp-1-left");
     cache::with_index_dir(idx, || {
         std::fs::create_dir_all(&abandoned).unwrap();
-        let cancelled = || {
-            let _stop = crate::progress::also_stop_when(std::sync::Arc::new(true.into()));
+        // Cancel on the second check: the first passes, the folder is found held, and the check
+        // after the retry ends the wait.
+        let cancelled_on_the_second_check = || {
+            let probe = std::sync::Arc::new(crate::progress::tests::Counted { after_checks: Some(1), ..Default::default() });
+            let _probe = crate::progress::install(Some(probe));
             matches!(super::unpack::create_workspace(1), Err(super::unpack::UnpackError::Cancelled))
         };
         let held = cache::directory_lock(&root).unwrap();
-        assert!(cancelled(), "while another holds the folder");
+        assert!(cancelled_on_the_second_check(), "while another holds the folder");
         drop(held);
-        // Pressed once the folder is had: the clearing stops before the next copy.
-        {
-            let probe = std::sync::Arc::new(crate::progress::tests::Counted { after_checks: Some(1), ..Default::default() });
-            let _probe = crate::progress::install(Some(probe));
-            assert!(matches!(super::unpack::create_workspace(1), Err(super::unpack::UnpackError::Cancelled)));
-        }
+        // With the folder had, the second check is the clearing's: it stops before the next copy.
+        assert!(cancelled_on_the_second_check());
         assert!(abandoned.exists(), "left for the next unpack");
         assert!(super::unpack::create_workspace(1).is_ok());
         assert!(!abandoned.exists(), "cleared by the next unpack");
