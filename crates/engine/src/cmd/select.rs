@@ -83,7 +83,7 @@ pub fn commands() -> Vec<C> {
         C::new("select.layerFromSelection", "Make Layer From Selected Features", "Data › Selection", |s, p| {
             layer_from_selection(s, p)
         }).roles(&[]).effects(crate::policy::Effects::NONE).params(r#"{"layer"?: name|id (default: the active layer, which need not be the layer last selected in)}"#)
-        .read_ahead("Make Layer From Selected Features", true, |s, p, _| Ok(layer_from_selection_ahead(s, p).into()))
+        .read_ahead("Make Layer From Selected Features", false, |s, p, _| Ok(layer_from_selection_ahead(s, p).into()))
         .when(need_selection),
         C::new("identify", "Identify", "Home › Inspect", identify).inputs(identify_inputs).roles(&[]).effects(crate::policy::Effects::NONE).view()
             .scoped_read(crate::ScopedRead::Identify)
@@ -260,9 +260,9 @@ fn look_every(i: usize) -> Result<(), String> {
 
 /// Whether `command` with `p` needs background read-ahead work in the desktop app (#5847).
 /// Mirrors the preconditions of [`select_all_ahead`], [`select_switch_ahead`] and
-/// [`by_attributes_ahead`] without scanning polygon geometries, so unfiltered `select.all` /
-/// `select.switch`, standalone tables and invalid clauses stay inline even while another read is
-/// running.
+/// [`by_attributes_ahead`] without scanning polygon geometries, and of
+/// [`layer_from_selection_ahead`], so unfiltered `select.all` / `select.switch`, standalone tables,
+/// invalid clauses and small selections stay inline even while another read is running.
 pub fn reads_ahead(s: &Session, command: &str, p: &Value) -> bool {
     match command {
         "select.layerFromSelection" => {
@@ -288,8 +288,8 @@ pub fn reads_ahead(s: &Session, command: &str, p: &Value) -> bool {
 /// waiting for.
 pub(crate) const COPY_AHEAD_ROWS: usize = 50_000;
 
-/// The dataset `select.layerFromSelection` makes of the rows `selection` lists of `from`, looking at
-/// Cancel a part at a time.
+/// The dataset `select.layerFromSelection` makes of the rows `selection` lists of `from`, counting
+/// them for the progress and looking at Cancel a part at a time.
 fn selection_dataset(
     name: &str,
     geometry_type: rustgis_data::GeometryType,
@@ -309,7 +309,8 @@ fn selection_dataset(
     ds.polygon_on_left = from.polygon_on_left;
     // Shares the input's storage where it keeps every row of a part, rather than a second copy of
     // them; every copied buffer grows fallibly.
-    ds.features = from.features.subset(selection, |_| rustgis_data::progress::check()).map_err(|e| match e {
+    rustgis_data::progress::begin(selection.len());
+    ds.features = from.features.subset(selection, rustgis_data::progress::step).map_err(|e| match e {
         rustgis_data::CopyStop::Memory(e) => rustgis_data::error::ErrorCode::OutOfMemory
             .message(format!("not enough memory to make a layer from the selected features: {e}")),
         rustgis_data::CopyStop::Step(e) => e.to_string(),
