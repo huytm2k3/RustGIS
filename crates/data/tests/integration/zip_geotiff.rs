@@ -280,6 +280,18 @@ fn member_names_in_notices_are_bounded_and_clean() {
 }
 
 #[test]
+fn the_member_a_notice_suggests_is_one_layer_takes() {
+    let folder = "a".repeat(100);
+    for names in [vec![format!("{folder}/dem.tif")], vec!["b/slope.tif".to_string(), format!("{folder}/dem.tif")]] {
+        let members: Vec<(&str, Vec<u8>)> = names.iter().map(|n| (n.as_str(), tiff(1.0))).collect();
+        let bytes = zip(&members);
+        let e = read_zip_layers("t.zip", &bytes, &CsvOptions::default()).map(|_| ()).unwrap_err().to_string();
+        let suggested = e.split_once("such as ").expect("a suggestion").1;
+        assert!(read_zip_geotiff("t.zip", &bytes, suggested).is_ok(), "{e}");
+    }
+}
+
+#[test]
 fn a_member_named_like_a_path_out_of_the_folder_is_never_used_as_a_path() {
     let bytes = zip(&[("../x.tif", tiff(4.0)), ("a\\b.tif", tiff(5.0))]);
     let m = read_zip_geotiff("t.zip", &bytes, "../x.tif").unwrap();

@@ -8001,30 +8001,27 @@ fn names_said(names: &[String]) -> String {
     names_said_with(names, NAMED_MEMBERS, raster_name_said)
 }
 
-/// A name `layer` takes for one of the GeoTIFF members `names`, written whole where one can be: a
-/// short path, else a short file name no other member has.
-fn geotiff_example(names: &[String]) -> String {
-    let whole = |n: &str| n.chars().count() <= NAME_CHARS && !n.chars().any(char::is_control);
-    let leaf = |n: &str| n.rsplit('/').next().unwrap_or(n).to_ascii_lowercase();
+/// A name `layer` takes for one of the GeoTIFF members `names`, written whole: a short path, else a
+/// short file name no other member has. None when a notice can write no such name whole.
+fn geotiff_example(names: &[String]) -> Option<String> {
+    let whole = |n: &str| n.chars().count() <= NAME_CHARS && !n.chars().any(char::is_control) && n.trim() == n;
+    let file = |n: &str| n.rsplit('/').next().unwrap_or(n).to_string();
     if let Some(path) = names.iter().find(|n| whole(n)) {
-        return path.clone();
+        return Some(path.clone());
     }
     let mut seen = std::collections::HashMap::<String, usize>::new();
     for n in names {
-        *seen.entry(leaf(n)).or_default() += 1;
+        *seen.entry(file(n).to_ascii_lowercase()).or_default() += 1;
     }
-    names
-        .iter()
-        .find(|n| whole(n.rsplit('/').next().unwrap_or(n)) && seen.get(&leaf(n)) == Some(&1))
-        .map(|n| n.rsplit('/').next().unwrap_or(n).to_string())
-        .unwrap_or_else(|| names.first().map_or_else(String::new, |n| raster_name_said(n)))
+    names.iter().map(|n| file(n)).find(|f| whole(f) && seen.get(&f.to_ascii_lowercase()) == Some(&1))
 }
 
 /// What a zip says of the GeoTIFF members it holds that its layers leave out.
 fn geotiffs_said(names: &[String]) -> String {
-    let (count, first) = (names.len(), geotiff_example(names));
+    let count = names.len();
     let what = if count == 1 { "member" } else { "members" };
-    format!("{count} GeoTIFF {what} not added ({}): name one with \"layer\", such as {first}", names_said(names))
+    let example = geotiff_example(names).map_or_else(String::new, |n| format!(", such as {n}"));
+    format!("{count} GeoTIFF {what} not added ({}): name one with \"layer\"{example}", names_said(names))
 }
 
 /// What a zip says of the non-GeoTIFF raster members it holds that its layers leave out, naming
@@ -20139,6 +20136,7 @@ mod tests {
         // A file name two members share isn't one `layer` takes: the path stays, shortened.
         let twins = [format!("{folder}/x/dem.tif"), format!("{folder}/y/dem.tif")];
         let said = geotiffs_said(&twins);
-        assert!(said.ends_with("x/dem.tif") && !said.ends_with("such as dem.tif"), "{said}");
+        // No short name is its own: nothing is suggested rather than a cut one.
+        assert!(said.ends_with("name one with \"layer\""), "{said}");
     }
 }
