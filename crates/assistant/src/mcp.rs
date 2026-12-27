@@ -610,22 +610,13 @@ pub(crate) fn render_snapshot_checked(s: &mut Session, a: &Value, note: Option<&
     let png = png?;
     // Tiles still on their way are missing from it.
     let settled = rustgis_engine::render::rustgis_tiles::cache::in_flight() == 0;
-    let mut result = snapshot_result_checked(s, &png, "render", settled, a, note, scope)?;
-    // What the picture was drawn without, or otherwise than its layers ask (Never silent).
-    if !notices.is_empty()
-        && let Some(text) = result.pointer_mut("/content/1/text")
-        && let Some(Ok(Value::Object(mut meta))) = text.as_str().map(serde_json::from_str)
-    {
-        meta.insert("notices".into(), json!(notices));
-        meta.insert("losses".into(), json!(losses));
-        *text = json!(Value::Object(meta).to_string());
-    }
-    Ok(result)
+    snapshot_result_checked(s, &png, "render", settled, a, note, (notices, losses), scope)
 }
 
 /// A `snapshot` result, formatted inside its already resumed initiating scope: the image, and the
 /// view it shows as JSON. `mode` is how it was made (`screen` or `render`) and `settled` whether
-/// drawing had finished. Saves the PNG to `save_path` when the arguments name one, checking the
+/// drawing had finished. `said` is what the render said, its notices and losses ([`tools::saying`]):
+/// what the picture was drawn without, or otherwise than its layers ask. Saves the PNG to `save_path` when the arguments name one, checking the
 /// scope still allows writing files at that moment.
 pub(crate) fn snapshot_result_checked(
     s: &mut Session,
@@ -634,6 +625,7 @@ pub(crate) fn snapshot_result_checked(
     settled: bool,
     a: &Value,
     note: Option<&str>,
+    (notices, losses): (Vec<String>, Vec<Value>),
     scope: &Scope,
 ) -> Result<Value, String> {
     use base64::Engine;
@@ -651,7 +643,7 @@ pub(crate) fn snapshot_result_checked(
     // The PNG's own size, from its header.
     let dim = |at: usize| png.get(at..at + 4).and_then(|b| <[u8; 4]>::try_from(b).ok()).map(u32::from_be_bytes);
     let info = s.run("info.project", &json!({"includeFields":false}))?;
-    let meta = json!({
+    let mut meta = json!({
         "mode": mode,
         "width": dim(16),
         "height": dim(20),
@@ -663,6 +655,10 @@ pub(crate) fn snapshot_result_checked(
         "saved": saved,
         "note": note,
     });
+    if !notices.is_empty() || !losses.is_empty() {
+        meta["notices"] = json!(notices);
+        meta["losses"] = json!(losses);
+    }
     Ok(json!({
         "content": [
             {"type": "image", "data": base64::engine::general_purpose::STANDARD.encode(png), "mimeType": "image/png"},
