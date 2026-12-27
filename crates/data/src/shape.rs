@@ -118,6 +118,19 @@ impl Zm {
         lost(self.z(), now.and_then(Zm::z)) || lost(self.m(), now.and_then(Zm::m))
     }
 
+    /// The values of this that writing `write` over them replaces, NaN at every other vertex, or
+    /// `None` where it replaces none.
+    pub(crate) fn replaced_by(&self, write: Option<&Zm>) -> Option<Zm> {
+        let replaced = |had: Option<&[f64]>, write: Option<&[f64]>| {
+            let write = write.unwrap_or_default();
+            had.map(|had| had.iter().enumerate().map(|(i, v)| if write.get(i) == Some(v) { f64::NAN } else { *v }).collect::<Vec<_>>())
+        };
+        let z = replaced(self.z(), write.and_then(Zm::z));
+        let m = replaced(self.m(), write.and_then(Zm::m));
+        let any = z.iter().chain(&m).flatten().any(|v| !v.is_nan());
+        any.then(|| Zm::new(z, m).ok()).flatten()
+    }
+
     /// The heights `z`, the measures `m`, or both, each holding one value per vertex in vertex
     /// order.
     pub fn new(z: Option<Vec<f64>>, m: Option<Vec<f64>>) -> Result<Zm, ZmError> {
