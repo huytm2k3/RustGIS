@@ -7177,12 +7177,13 @@ impl RustGisApp {
             "ui.addFile" => {
                 let path = p.get("path").and_then(Value::as_str).map(str::trim).filter(|p| !p.is_empty()).ok_or("path is required")?;
                 // The file `layer.addData` will read (#3390), so the layers listed are that file's.
-                // While a project opens it is that one's folder, not this one's: kept as given,
-                // and resolved once it has (#5992).
+                // Data asked for while a project opens goes to that one, so its path is kept as
+                // given and resolved once it has (#5992).
                 let given = json!({"path": path});
-                let path = match reading_a_project(self) {
-                    true => path.to_string(),
-                    false => self.session.command_paths("layer.addData", &given)["path"].as_str().unwrap_or(path).to_string(),
+                let path = if reading_a_project(self) && layerchooser::waits_for_the_open(path) {
+                    path.to_string()
+                } else {
+                    self.session.command_paths("layer.addData", &given)["path"].as_str().unwrap_or(path).to_string()
                 };
                 return layerchooser::add_file(self, &path);
             }

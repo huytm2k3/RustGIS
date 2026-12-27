@@ -155,6 +155,17 @@ pub fn is_package(path: &str) -> bool {
         && !rustgis_engine::data::raster::aig::is_grid_path(trimmed)
 }
 
+/// Whether [`add_file`] takes `path` by the route that waits for a project being read to open
+/// (the listing and `layer.addData`): not a project, a template, a connection file or a drawing,
+/// which are read or asked about at once.
+pub(crate) fn waits_for_the_open(path: &str) -> bool {
+    let lower = path.trim().to_ascii_lowercase();
+    rustgis_engine::project::open_command(path) == "layer.addData"
+        && !lower.ends_with(".rgistemplate")
+        && !lower.ends_with(".sde")
+        && !rustgis_engine::data::dxf::is_dxf_name(path)
+}
+
 /// Adds a file the user dropped, picked or double-clicked: a project opens, and a file with
 /// several layers asks which first (when the setting says to).
 pub fn add_file(app: &mut RustGisApp, path: &str) -> Result<Value, String> {
@@ -1331,6 +1342,18 @@ mod tests {
         }
         let listed: Vec<&str> = h.state().ui.choosing.iter().flat_map(|c| &c.layers).map(|(name, _)| name.as_str()).collect();
         assert_eq!(listed, ["a", "b"]);
+    }
+
+    /// Only data waits for an open with its path as given: the rest is read at once, from the
+    /// folder its path is resolved against (#5992).
+    #[test]
+    fn only_data_waits_for_an_open() {
+        for data in ["a.gpkg", "a.gdb", "a.shp", "a.tif", "a.ppkx"] {
+            assert!(waits_for_the_open(data), "{data}");
+        }
+        for at_once in ["a.rgis", "a.rgistemplate", "a.SDE", "a.dxf"] {
+            assert!(!waits_for_the_open(at_once), "{at_once}");
+        }
     }
 
     /// The setting: off, a file is added whole without listing it; it is kept as a preference.
