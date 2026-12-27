@@ -1265,12 +1265,18 @@ pub fn shortcuts(app: &mut RustGisApp, ctx: &egui::Context) {
         && !crate::crspicker::list_is_open(ctx)
         && !crate::inuse::clicking(app)
         && match crate::widgets::escaped_this_pass(ctx).or_else(|| ctx.memory(|m| m.focused())) {
-            Some(id) => ctx.read_response(id).is_some_and(|r| r.layer_id.id == egui::Id::unique(("dialog", which))),
+            // An expression box's suggestion list or signature takes it first.
+            Some(id) => {
+                !crate::exprcomplete::owns_escape(ctx, id)
+                    && ctx.read_response(id).is_some_and(|r| r.layer_id.id == egui::Id::unique(("dialog", which)))
+            }
             None => {
                 app.map.sketch_len() == 0
                     && !app.session.map().view.first_person
                     && !crate::boxedit::drawing(app)
                     && !crate::circleedit::drawing(app)
+                    // A frame being drawn on a layout in this window.
+                    && !((app.layout.tool.is_some() || app.layout.navigate) && !crate::layoutview::detached(app))
             }
         }
         && ctx.input_mut(|i| {
@@ -1278,7 +1284,7 @@ pub fn shortcuts(app: &mut RustGisApp, ctx: &egui::Context) {
         })
     {
         // Closed by the dialog itself, which drops what it was reading ([`crate::dialogs::show`]).
-        app.dialogs.cancel = true;
+        app.dialogs.cancel = Some(which);
         ctx.request_repaint();
         crate::inuse::drop_repeats(app, Key::Escape);
         return;
@@ -4163,6 +4169,70 @@ mod tests {
         h.key_press(Key::Escape);
         h.run_steps(2);
         assert_eq!(h.state().dialogs.open, Some("goToXY"), "the search box's Escape");
+    }
+
+    /// An expression box's suggestions and signature, and a frame being drawn on a layout, take
+    /// Escape before the dialog does (#5376).
+    #[test]
+    fn escape_is_taken_before_the_dialog_by_what_is_open_or_drawn() {
+        for typed in ["roun", "round("] {
+            let mut app = RustGisApp::with_sample();
+            app.run("layer.select", json!({"layer": "Cities"})).unwrap();
+            app.run("ui.dialog", json!({"name": "calculateField"})).unwrap();
+            let mut h = whole_app(app);
+            h.ctx.memory_mut(|m| m.request_focus(egui::Id::unique("cf_expression")));
+            h.run_steps(2);
+            h.event(egui::Event::Text(typed.into()));
+            h.run_steps(3);
+            h.key_press(Key::Escape);
+            h.run_steps(3);
+            assert_eq!(h.state().dialogs.open, Some("calculateField"), "{typed}: the list's or signature's Escape");
+            h.key_press(Key::Escape);
+            h.run_steps(3);
+            assert_eq!(h.state().dialogs.open, None, "{typed}: the next one cancels");
+        }
+
+        let mut app = RustGisApp::with_sample();
+        app.run("layout.new", json!({"name": "Sheet"})).unwrap();
+        let mut h = whole_app(app);
+        h.state_mut().run("ui.dialog", json!({"name": "goToXY"})).unwrap();
+        h.run_steps(4);
+        // Out of the dialog's box, which takes the Escape while it has the focus.
+        h.ctx.memory_mut(|m| {
+            if let Some(id) = m.focused() {
+                m.surrender_focus(id);
+            }
+        });
+        h.run_steps(2);
+        h.state_mut().layout.tool = Some("polygon");
+        h.key_press(Key::Escape);
+        h.run_steps(3);
+        assert_eq!((h.state().dialogs.open, h.state().layout.tool), (Some("goToXY"), None), "the frame's Escape");
+        h.key_press(Key::Escape);
+        h.run_steps(3);
+        assert_eq!(h.state().dialogs.open, None);
+    }
+
+    /// Enter in the same frame as the Escape that cancels a dialog doesn't submit it (#5376).
+    #[test]
+    fn an_enter_beside_the_escape_that_cancels_a_dialog_does_not_submit_it() {
+        let mut app = RustGisApp::with_sample();
+        app.run("layer.select", json!({"layer": "Cities"})).unwrap();
+        let old = crate::dialogs::open_rename_for_tests(&mut app, "renameLayer");
+        let mut h = whole_app(app);
+        h.event(egui::Event::Text("Towns".into()));
+        h.run_steps(2);
+        let key = |key| egui::Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE };
+        h.input_mut().events.extend([key(Key::Enter), key(Key::Escape)]);
+        h.run_steps(3);
+        assert_eq!(h.state().dialogs.open, None);
+        assert_eq!(crate::dialogs::renamed_for_tests(h.state(), "renameLayer"), old);
+
+        // A cancel asked of one dialog leaves another that has taken its place.
+        h.state_mut().run("ui.dialog", json!({"name": "goToXY"})).unwrap();
+        h.state_mut().dialogs.cancel = Some("renameLayer");
+        h.run_steps(3);
+        assert_eq!(h.state().dialogs.open, Some("goToXY"));
     }
 
     /// Escape with a Rename dialog open is still a table cell's while one is being edited, held down

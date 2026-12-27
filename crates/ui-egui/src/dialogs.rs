@@ -127,7 +127,7 @@ pub struct Dialogs {
     pub d: String,
     pub e: String,
     /// Escape asked for the open dialog to close (`chrome::shortcuts`).
-    pub(crate) cancel: bool,
+    pub(crate) cancel: Option<&'static str>,
     /// Add From Database: load the PostgreSQL table whole, to be edited and saved back.
     pub edit: bool,
     pub mode: &'static str,
@@ -726,10 +726,17 @@ pub fn show(app: &mut RustGisApp, ctx: &egui::Context) {
     record_focus_at_pass_start(ctx);
     crate::crsexplorer::show_for(app, ctx, explorer_center(app.session.map()));
     let Some(which) = app.dialogs.open else {
-        app.dialogs.cancel = false;
+        app.dialogs.cancel = None;
         app.dialogs.raise_in = 0;
         return;
     };
+    // Cancelled by Escape: closed before it is drawn, so nothing else in this frame submits it.
+    // Only the one it was pressed in, should another have taken its place since.
+    if app.dialogs.cancel.take() == Some(which) {
+        closed(app, which);
+        ctx.request_repaint();
+        return;
+    }
     raise_over_pop_up(app, ctx, which);
     if which == "calculateGeometry" {
         crate::geometrycalc::show(app, ctx);
@@ -1434,35 +1441,39 @@ pub fn show(app: &mut RustGisApp, ctx: &egui::Context) {
         ctx.move_to_top(shown.response.layer_id);
         ctx.request_repaint();
     }
-    close |= std::mem::take(&mut app.dialogs.cancel);
     if (!open || close) && app.dialogs.open == Some(which) {
-        app.dialogs.open = None;
-        // Its values read are dropped with the dialog.
-        app.dialogs.values = Default::default();
-        // And so is a count still on its way (dropping it stops the worker).
-        app.dialogs.matching = Default::default();
-        app.dialogs.calculation = Default::default();
-        if which == "addDatabase" {
-            app.dialogs.b.clear();
-        }
-        if which == "addCsv" {
-            app.dialogs.csv = None;
-        }
-        // A package's listing still on its way: its answer is dropped with the dialog.
-        #[cfg(not(target_arch = "wasm32"))]
-        {
-            app.dialogs.listing = None;
-        }
-        if which == "addDxf" {
-            app.dialogs.dxf = None;
-        }
-        // Drawings picked or dropped together: the next opens as one closes.
-        if which == "addDxf"
-            && let Some(next) = app.ui.dxf_waiting.pop_front()
-            && app.dialogs.open("addDxf", &app.session).is_ok()
-        {
-            app.dialogs.dxf = Some(next);
-        }
+        closed(app, which);
+    }
+}
+
+/// Closes the dialog `which`, dropping what was read for it.
+fn closed(app: &mut RustGisApp, which: &str) {
+    app.dialogs.open = None;
+    // Its values read are dropped with the dialog.
+    app.dialogs.values = Default::default();
+    // And so is a count still on its way (dropping it stops the worker).
+    app.dialogs.matching = Default::default();
+    app.dialogs.calculation = Default::default();
+    if which == "addDatabase" {
+        app.dialogs.b.clear();
+    }
+    if which == "addCsv" {
+        app.dialogs.csv = None;
+    }
+    // A package's listing still on its way: its answer is dropped with the dialog.
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        app.dialogs.listing = None;
+    }
+    if which == "addDxf" {
+        app.dialogs.dxf = None;
+    }
+    // Drawings picked or dropped together: the next opens as one closes.
+    if which == "addDxf"
+        && let Some(next) = app.ui.dxf_waiting.pop_front()
+        && app.dialogs.open("addDxf", &app.session).is_ok()
+    {
+        app.dialogs.dxf = Some(next);
     }
 }
 
