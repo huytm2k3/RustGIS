@@ -1003,6 +1003,25 @@ fn a_citygml_xml_is_a_dataset_and_other_xml_stays_counted() {
     assert!(found.left_out.is_empty(), "{:?}", found.left_out);
 }
 
+/// A folder or an extensionless file isn't a dataset an `.xml` describes: a model sharing its name
+/// is added, and other XML beside it is still passed over (#5183).
+#[test]
+fn a_citygml_model_named_like_a_folder_beside_it_is_added() {
+    let dir = folder_of(&["p30/a.geojson", "p30/city/b.geojson", "p30/v1.0/c.geojson", "p30/town", "p30/other/d.geojson"]);
+    for model in ["p30/city.xml", "p30/v1.0.xml", "p30/town.xml"] {
+        fs::write(dir.path().join(model), CITY_MODEL).unwrap();
+    }
+    fs::write(dir.path().join("p30/other.xml"), "<metadata/>").unwrap();
+    let found = contents(dir.path()).unwrap();
+    let names: Vec<String> = found.items.iter().map(|p| p.to_string_lossy().replace('\\', "/")).collect();
+    for model in ["p30/city.xml", "p30/v1.0.xml", "p30/town.xml"] {
+        assert!(names.iter().any(|n| n == model), "{model}: {names:?}");
+    }
+    assert!(!names.iter().any(|n| n == "p30/other.xml"), "{names:?}");
+    // The extensionless file alone is counted.
+    assert_eq!(found.left_out, [(LeftOut::Unrecognised, 1)]);
+}
+
 #[test]
 fn a_citygml_xml_is_looked_at_only_at_its_start() {
     let dir = folder_of(&["p30/a.geojson"]);

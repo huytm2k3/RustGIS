@@ -1574,13 +1574,19 @@ fn judge(stem: &str, ext: &str, beside: &crate::raster::world::LowercaseNames<'_
     }
     // An `.xml` beside the dataset it describes (`roads.shp.xml`, `dem.tif.aux.xml`) is its
     // metadata; another is a dataset when its root is a CityGML city model (told by the start of
-    // the file, not its name), and is counted when it is not or can't be read.
+    // the file, not its name), and is counted when it is not or can't be read. A folder or an
+    // extensionless file of its name isn't such a dataset, so a model beside one is still added.
     if ext == "xml" {
-        let companion = stem.ends_with(".aux") || stem.ends_with(".shp") || beside.contains(stem);
-        return if companion {
+        let named = beside.contains(stem);
+        let describes = stem.ends_with(".aux")
+            || stem.ends_with(".shp")
+            || (named && Path::new(stem).extension().is_some() && !path.with_extension("").is_dir());
+        return if describes {
             Judged::Passed
         } else if is_citygml_file(path) {
             Judged::Data
+        } else if named {
+            Judged::Passed
         } else {
             Judged::Unrecognised
         };
