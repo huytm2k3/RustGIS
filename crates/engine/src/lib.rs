@@ -1314,8 +1314,9 @@ pub struct Session {
     /// older overlapping publish's completion can't overwrite newer `shown` state.
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) geolens_map_published: std::collections::HashMap<String, u64>,
-    /// The same for each dataset a map publish sent, by the map's key and the dataset's: a publish
-    /// that stopped before writing the map still keeps what it sent from an older one.
+    /// The same for each dataset a map publish sent, by the map's key and the dataset's (empty for
+    /// the publish itself): one that stopped before writing the map still keeps what it sent, and
+    /// its publisher, from an older one.
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) geolens_datasets_published: std::collections::HashMap<(String, String), u64>,
     /// The last Similar request that applied selection here, independently of external intent.

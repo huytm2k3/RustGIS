@@ -1180,7 +1180,10 @@ impl Record {
     /// sent dataset keys are still preserved without overwriting newer map metadata or `shown`.
     /// What a newer publish sent keeps its record too, whether or not that one wrote the map.
     fn mark<'a>(&self, s: &'a mut Session, stale: bool) -> Option<&'a mut SharedItem> {
-        let publisher_stale = stale || s.geolens_datasets_published.iter().any(|((map, _), &n)| *map == self.key && n > self.seq);
+        // The empty dataset key is the publish itself, which may have sent no dataset at all.
+        let newest = s.geolens_datasets_published.entry((self.key.clone(), String::new())).or_insert(self.seq);
+        let publisher_stale = stale || *newest > self.seq;
+        *newest = self.seq.max(*newest);
         let mut newer = Vec::new();
         for d in &self.datasets {
             let at = (self.key.clone(), d.key.clone());
@@ -1955,8 +1958,11 @@ pub(super) fn publish_work(s: &Session, p: &Value) -> Result<Work, String> {
                 s.geolens_map_published
                     .retain(|k, _| s.project.shared.iter().any(|i| i.remote.as_ref().is_some_and(|r| r.dataset_key == *k)));
                 // By the items, not the maps written: a map only stopped publishes reached has none.
-                s.geolens_datasets_published
-                    .retain(|(map, _), _| s.project.shared.iter().any(|i| i.remote.as_ref().is_some_and(|r| r.dataset_key == *map)));
+                s.geolens_datasets_published.retain(|(map, _), _| {
+                    // An item Undo took out can come back, so its record stays.
+                    let mut items = s.project.shared.iter().chain(&s.project.removed_shared);
+                    items.any(|i| i.remote.as_ref().is_some_and(|r| r.dataset_key == *map))
+                });
             }
             match record.mark(s, stale) {
                 Some(i) if !stale => {
