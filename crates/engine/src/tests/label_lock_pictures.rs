@@ -158,6 +158,27 @@ fn a_failed_headless_locked_export_keeps_no_lock() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// A presentation's pages draw the live maps, the active one or not: none takes a lock (#6002).
+#[test]
+fn a_presentation_export_takes_no_maps_lock() {
+    let dir = scratch(line!());
+    for live_view in [false, true] {
+        for name in ["pages.pdf", "pages.html", "pages.png"] {
+            let mut s = locked();
+            s.live_view = live_view;
+            s.run("presentation.new", &json!({})).unwrap();
+            s.run("presentation.mapPage", &json!({})).unwrap();
+            // Another map shown when it exports: the page's own is the one that must keep none.
+            let shown = s.map().name.clone();
+            s.run("map.new", &json!({"name": "Other"})).unwrap();
+            s.run("presentation.export", &json!({"path": dir.join(name)})).unwrap();
+            let map = s.project.maps.iter().find(|m| m.name == shown).unwrap();
+            assert!(map.label_lock.is_none() && map.label_lock_line_anchors.is_empty(), "{name}, live view {live_view}");
+        }
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// A folder of its own for one test's files.
 fn scratch(test: u32) -> std::path::PathBuf {
     let dir = std::env::temp_dir().join(format!("rustgis-lock-export-{}-{test}", std::process::id()));
