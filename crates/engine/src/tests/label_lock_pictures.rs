@@ -168,6 +168,8 @@ fn a_presentation_export_takes_no_maps_lock() {
             s.live_view = live_view;
             s.run("presentation.new", &json!({})).unwrap();
             s.run("presentation.mapPage", &json!({})).unwrap();
+            // The new presentation's title page goes, so the PNG (the first page) draws the map's.
+            s.run("presentation.removePage", &json!({"page": 0})).unwrap();
             // Another map shown when it exports: the page's own is the one that must keep none.
             let shown = s.map().name.clone();
             s.run("map.new", &json!({"name": "Other"})).unwrap();
@@ -175,6 +177,42 @@ fn a_presentation_export_takes_no_maps_lock() {
             let map = s.project.maps.iter().find(|m| m.name == shown).unwrap();
             assert!(map.label_lock.is_none() && map.label_lock_line_anchors.is_empty(), "{name}, live view {live_view}");
         }
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Nor does it drop or change a lock a map holds that isn't the active one (#6002).
+#[test]
+fn a_presentation_export_keeps_another_maps_lock() {
+    let dir = scratch(line!());
+    let mut s = locked();
+    s.run("presentation.new", &json!({})).unwrap();
+    s.run("presentation.mapPage", &json!({})).unwrap();
+    let id = s.map().layer_by_name("Cities").unwrap().id;
+    let key = (id, 0, 0, 0);
+    s.map_mut().label_lock = Some(vec![(key, rustgis_map::LockedPlace::default())]);
+    s.map_mut().label_lock_line_anchors.insert(key, rustgis_geom::Coord::new(1.0, 2.0));
+    let shown = s.map().name.clone();
+    let held = (s.map().label_lock.clone(), s.map().label_lock_line_anchors.clone());
+    s.run("map.new", &json!({"name": "Other"})).unwrap();
+    s.run("presentation.export", &json!({"path": dir.join("pages.pdf")})).unwrap();
+    let map = s.project.maps.iter().find(|m| m.name == shown).unwrap();
+    assert_eq!((&map.label_lock, &map.label_lock_line_anchors), (&held.0, &held.1));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A layout's frame of a map that isn't the active one takes none either (#6002).
+#[test]
+fn a_layout_export_takes_no_other_maps_lock() {
+    let dir = scratch(line!());
+    for name in ["page.pdf", "page.png", "page.svg"] {
+        let mut s = locked();
+        let shown = s.map().name.clone();
+        s.run("layout.new", &json!({"page": "a4", "template": "map"})).unwrap();
+        s.run("map.new", &json!({"name": "Other"})).unwrap();
+        s.run("layout.export", &json!({"path": dir.join(name)})).unwrap();
+        let map = s.project.maps.iter().find(|m| m.name == shown).unwrap();
+        assert!(map.label_lock.is_none() && map.label_lock_line_anchors.is_empty(), "{name}");
     }
     let _ = std::fs::remove_dir_all(&dir);
 }
