@@ -333,7 +333,8 @@ fn open_data(app: &mut RustGisApp, path: &str) -> Result<Value, String> {
 
 /// Starts [`list_in_background`] on a thread for `path`, read from the open project's folder
 /// when relative, as Add Data reads it (#5992). Also gives the path listed, which the chooser adds
-/// by, so a Save As to another folder while it is open doesn't change the file added.
+/// by, made full (from the working folder for a project not yet saved), so a Save As while it is
+/// open doesn't change the file added.
 fn start_listing(
     session: &rustgis_engine::Session,
     path: &str,
@@ -343,9 +344,9 @@ fn start_listing(
 ) -> (crate::Slot<Result<Value, String>>, String) {
     let params = json!({"path": path});
     let params = session.command_paths("layer.addData", &params);
-    let path = params["path"].as_str().unwrap_or(path);
-    let slot = list_in_background(path, folder, stop, wake, |slot, work| crate::work_off_frame("rustgis-list-layers", slot, work));
-    (slot, path.to_string())
+    let path = rustgis_engine::cmd::given_paths::from_working_folder(params["path"].as_str().unwrap_or(path));
+    let slot = list_in_background(&path, folder, stop, wake, |slot, work| crate::work_off_frame("rustgis-list-layers", slot, work));
+    (slot, path)
 }
 
 /// Lists `path`'s layers (and Add Data's question about it) off the frame: a geodatabase's or
@@ -1365,6 +1366,17 @@ mod tests {
         for at_once in ["a.rgis", "a.rgistemplate", "a.SDE", "a.dxf"] {
             assert!(!waits_for_the_open(at_once), "{at_once}");
         }
+    }
+
+    /// With no saved project, a relative path is listed from the working folder and added by its
+    /// full path, so a first save elsewhere doesn't change the file (#5992).
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn an_unsaved_projects_relative_path_is_made_full() {
+        let mut app = RustGisApp::new(Session::new(Project::default()));
+        add_file(&mut app, "rel-5992-none.gpkg").unwrap();
+        let full = std::env::current_dir().unwrap().join("rel-5992-none.gpkg").display().to_string();
+        assert_eq!(app.ui.choosing[0].path, full);
     }
 
     /// The setting: off, a file is added whole without listing it; it is kept as a preference.
