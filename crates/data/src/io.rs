@@ -7995,14 +7995,34 @@ fn names_said_with(names: &[String], limit: usize, say: impl Fn(&str) -> String)
     if more > 0 { format!("{}, and {more} more", shown.join(", ")) } else { shown.join(", ") }
 }
 
-/// `names` (at most [`NAMED_MEMBERS`], each as [`name_said`] writes it) with the count of the rest.
+/// `names` (at most [`NAMED_MEMBERS`], each as [`raster_name_said`] writes it) with the count of the
+/// rest.
 fn names_said(names: &[String]) -> String {
-    names_said_with(names, NAMED_MEMBERS, name_said)
+    names_said_with(names, NAMED_MEMBERS, raster_name_said)
+}
+
+/// A name `layer` takes for one of the GeoTIFF members `names`, written whole where one can be: a
+/// short path, else a short file name no other member has.
+fn geotiff_example(names: &[String]) -> String {
+    let whole = |n: &str| n.chars().count() <= NAME_CHARS && !n.chars().any(char::is_control);
+    let leaf = |n: &str| n.rsplit('/').next().unwrap_or(n).to_ascii_lowercase();
+    if let Some(path) = names.iter().find(|n| whole(n)) {
+        return path.clone();
+    }
+    let mut seen = std::collections::HashMap::<String, usize>::new();
+    for n in names {
+        *seen.entry(leaf(n)).or_default() += 1;
+    }
+    names
+        .iter()
+        .find(|n| whole(n.rsplit('/').next().unwrap_or(n)) && seen.get(&leaf(n)) == Some(&1))
+        .map(|n| n.rsplit('/').next().unwrap_or(n).to_string())
+        .unwrap_or_else(|| names.first().map_or_else(String::new, |n| raster_name_said(n)))
 }
 
 /// What a zip says of the GeoTIFF members it holds that its layers leave out.
 fn geotiffs_said(names: &[String]) -> String {
-    let (count, first) = (names.len(), names.first().map_or_else(String::new, |n| name_said(n)));
+    let (count, first) = (names.len(), geotiff_example(names));
     let what = if count == 1 { "member" } else { "members" };
     format!("{count} GeoTIFF {what} not added ({}): name one with \"layer\", such as {first}", names_said(names))
 }
@@ -20103,5 +20123,22 @@ mod tests {
         let e = write_path_in(&ds, &dir.path().join("refused.fgb"), Crs::LonLat).unwrap_err().to_string();
         assert!(e.contains("can't be placed in"), "{e}");
         assert!(!dir.path().join("refused.fgb").exists());
+    }
+
+    /// A long GeoTIFF member path keeps its file name, and the name suggested for `layer` is one it
+    /// takes (#5183).
+    #[test]
+    fn a_long_geotiff_member_is_named_so_that_layer_takes_it() {
+        let folder = "a".repeat(100);
+        let names = [format!("{folder}/dem_2024.tif")];
+        let said = geotiffs_said(&names);
+        assert!(said.ends_with("such as dem_2024.tif") && said.contains("…") && said.contains("/dem_2024.tif)"), "{said}");
+        // A short path is suggested whole.
+        let short = [names[0].clone(), "b/slope.tif".to_string()];
+        assert!(geotiffs_said(&short).ends_with("such as b/slope.tif"), "{}", geotiffs_said(&short));
+        // A file name two members share isn't one `layer` takes: the path stays, shortened.
+        let twins = [format!("{folder}/x/dem.tif"), format!("{folder}/y/dem.tif")];
+        let said = geotiffs_said(&twins);
+        assert!(said.ends_with("x/dem.tif") && !said.ends_with("such as dem.tif"), "{said}");
     }
 }

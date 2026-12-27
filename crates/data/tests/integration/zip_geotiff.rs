@@ -267,7 +267,8 @@ fn member_names_in_notices_are_bounded_and_clean() {
     let bytes = zip(&[(long.as_str(), tiff(1.0)), (control, tiff(2.0))]);
     let e = read_zip_layers("t.zip", &bytes, &CsvOptions::default()).map(|_| ()).unwrap_err().to_string();
     assert!(!e.chars().any(char::is_control), "{e:?}");
-    assert!(e.contains(&format!("{}…", "n".repeat(80))) && !e.contains(&"n".repeat(81)), "{e}");
+    // The middle goes, so the extension stays in sight.
+    assert!(e.contains(&format!("{}…{}.tif", "n".repeat(40), "n".repeat(36))) && !e.contains(&"n".repeat(41)), "{e}");
     assert!(e.contains("a[31mbc.tif"), "{e}");
     // The name asked for is bounded too, and more than 20 members are counted.
     let e = read_zip_geotiff("t.zip", &bytes, &format!("{}.tif", "q".repeat(300))).map(|_| ()).unwrap_err().to_string();
