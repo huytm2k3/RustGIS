@@ -1157,21 +1157,23 @@ fn gpkg_rows(dir: &std::path::Path, unplaced: bool) -> Vec<u8> {
     std::fs::read(path).unwrap()
 }
 
-/// [`rows`] as a GeoPackage with a view of them; with `repeated`, the view's first column has one
-/// value in every row, so it can't key the features.
-fn gpkg_view(dir: &std::path::Path, repeated: bool) -> Vec<u8> {
+/// [`rows`] as a GeoPackage; with `bad_view`, also a view of them whose first column has one value
+/// in every row, so it can't key the features. The view sorts before the table, so that an upload,
+/// which takes one table, passes it over too.
+fn gpkg_view(dir: &std::path::Path, bad_view: bool) -> Vec<u8> {
     std::fs::create_dir_all(dir).unwrap();
-    let path = dir.join(if repeated { "repeated-key.gpkg" } else { "keyed.gpkg" });
+    let path = dir.join(if bad_view { "bad-view.gpkg" } else { "no-view.gpkg" });
     rustgis_engine::data::source::gpkg::write(&rows(true), &path).unwrap();
-    let c = rusqlite::Connection::open(&path).unwrap();
-    let key = if repeated { "1" } else { "fid" };
-    c.execute_batch(&format!(
-        "CREATE VIEW v AS SELECT {key} AS id, geom FROM a;
-         INSERT INTO gpkg_contents (table_name, data_type, identifier, srs_id) VALUES ('v', 'features', 'v', 4326);
-         INSERT INTO gpkg_geometry_columns VALUES ('v', 'geom', 'POINT', 4326, 0, 0);"
-    ))
-    .unwrap();
-    c.close().unwrap();
+    if bad_view {
+        let c = rusqlite::Connection::open(&path).unwrap();
+        c.execute_batch(
+            "CREATE VIEW Bad AS SELECT 1 AS id, geom FROM a;
+             INSERT INTO gpkg_contents (table_name, data_type, identifier, srs_id) VALUES ('Bad', 'features', 'Bad', 4326);
+             INSERT INTO gpkg_geometry_columns VALUES ('Bad', 'geom', 'POINT', 4326, 0, 0);",
+        )
+        .unwrap();
+        c.close().unwrap();
+    }
     std::fs::read(path).unwrap()
 }
 
