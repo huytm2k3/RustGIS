@@ -1574,13 +1574,13 @@ fn judge(stem: &str, ext: &str, beside: &crate::raster::world::LowercaseNames<'_
     }
     // An `.xml` beside the dataset it describes (`roads.shp.xml`, `dem.tif.aux.xml`) is its
     // metadata; another is a dataset when its root is a CityGML city model (told by the start of
-    // the file, not its name), and is counted when it is not or can't be read. A folder or an
-    // extensionless file of its name isn't such a dataset, so a model beside one is still added.
+    // the file, not its name), and is counted when it is not or can't be read. A folder, or a file
+    // no reader opens, isn't such a dataset, so a model named like one is still added.
     if ext == "xml" {
         let named = beside.contains(stem);
         let describes = stem.ends_with(".aux")
             || stem.ends_with(".shp")
-            || (named && Path::new(stem).extension().is_some() && !path.with_extension("").is_dir());
+            || (named && Path::new(stem).extension().and_then(|e| e.to_str()).is_some_and(opened) && !path.with_extension("").is_dir());
         return if describes {
             Judged::Passed
         } else if is_citygml_file(path) {
@@ -1607,13 +1607,17 @@ fn judge(stem: &str, ext: &str, beside: &crate::raster::world::LowercaseNames<'_
         let named = world.iter().any(|w| beside.contains(&w.to_string_lossy().to_lowercase()));
         return data(named && crate::raster::world::places_among(path, beside));
     }
+    if opened(ext) { Judged::Data } else { Judged::Unrecognised }
+}
+
+/// Whether a reader opens files of the lowercase extension `ext`.
+fn opened(ext: &str) -> bool {
     let name = format!("x.{ext}");
-    let read = crate::formats::by_extension(ext).is_some()
+    crate::formats::by_extension(ext).is_some()
         || crate::raster::is_raster_name(&name)
         // A raster read through GDAL (ERDAS Imagine, JPEG 2000, netCDF…); a geodatabase is a
         // folder, listed by itself.
-        || crate::raster::gdal::is_gdal_raster_name(&name);
-    if read { Judged::Data } else { Judged::Unrecognised }
+        || crate::raster::gdal::is_gdal_raster_name(&name)
 }
 
 /// Whether the file at `path` is a CityGML city model, by its root: only the first
