@@ -40007,6 +40007,14 @@ fn a_geopackage_view_that_cant_be_read_doesnt_stop_the_others() {
     let said = skipped(&s);
     assert_eq!(said.len(), 1, "{said:?}");
     assert!(said[0].contains("1 feature table(s)") && said[0].contains("a_bad"), "{}", said[0]);
+
+    // An upload read in place keeps the name of the table it took when a view was passed over.
+    use base64::Engine;
+    let data = base64::engine::general_purpose::STANDARD.encode(std::fs::read(&path).unwrap());
+    let mut uploaded = Session::new(Project::default());
+    uploaded.run("layer.addDataBytes", &json!({ "fileName": "views.gpkg", "data": data, "stream": true })).unwrap();
+    let saved: Vec<_> = uploaded.map().layers.iter().filter_map(|l| l.source.as_ref()?.table.clone()).collect();
+    assert_eq!(saved, ["cities"]);
     let _ = std::fs::remove_file(&path);
 }
 

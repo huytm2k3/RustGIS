@@ -7045,7 +7045,14 @@ fn add_source_prepared(
             _ => info.name.clone(),
         };
         if stream {
-            let saved_table = if is_parquet { src.geometry_column().map(str::to_string) } else { table.clone() };
+            // A table taken because a view before it was passed over is saved by name: a later read
+            // of the same request, the view's values changed, could take another.
+            let passed_over = info.notes.iter().any(|n| n.loss == Some(rustgis_data::loss::LossCode::DroppedFeature));
+            let saved_table = if is_parquet {
+                src.geometry_column().map(str::to_string)
+            } else {
+                table.clone().or_else(|| (info.format == "GeoPackage" && passed_over).then(|| info.name.clone()))
+            };
             let mut layer = match &origin {
                 Origin::Path(path) => {
                     let full = std::path::absolute(path).map(|p| p.display().to_string()).unwrap_or_else(|_| path.to_string());
