@@ -2399,7 +2399,8 @@ fn without_selection<'a>(mut snap: Snapshot<'a>, spec: Option<&rustgis_analysis:
     let whole =
         spec.filter(takes).and_then(|t| rustgis_analysis::resolve_params(t, params).ok()).and_then(|p| p.get("selectedOnly")?.as_bool())
             == Some(false);
-    let Some(name) = params.get("input").and_then(Value::as_str).filter(|_| whole) else { return snap };
+    let input = params.get("input").and_then(Value::as_str);
+    let Some(name) = input.filter(|_| whole && declares_layer(spec, "input")) else { return snap };
     let Some(id) = snap.map.layer_by_name(name).filter(|l| !l.selection.is_empty()).map(|l| l.id) else { return snap };
     if let Some(layer) = snap.map.to_mut().layer_mut(id) {
         layer.selection.clear();
@@ -4591,29 +4592,24 @@ fn env_inputs(
     Ok(out)
 }
 
-/// The tool's one main input layer as `params` name it: `target`, then `input`, then `polygons`,
-/// then `zones`. One the tool declares as something other than a layer, as a plugin's text of that
-/// name, is passed over, though its value may name a layer (#5994).
-fn single_input<'v>(spec: Option<&rustgis_analysis::ToolSpec>, params: &'v Value) -> Option<(&'static str, &'v str)> {
+/// Whether `name` may name a layer: the tool declares it as one, or not at all, or there is no
+/// spec. A plugin's text of a main input's name doesn't, though its value may name a layer (#5994).
+fn declares_layer(spec: Option<&rustgis_analysis::ToolSpec>, name: &str) -> bool {
     use rustgis_analysis::ParamKind as K;
-    let layer = |k: &str| {
-        spec.and_then(|t| t.params.iter().find(|p| p.name == k)).is_none_or(|p| {
-            matches!(
-                p.kind,
-                K::Layer
-                    | K::PolygonLayer
-                    | K::PointLayer
-                    | K::LineLayer
-                    | K::VectorLayer
-                    | K::VectorLayers
-                    | K::RasterLayer
-                    | K::RasterLayers
-            )
-        })
-    };
+    spec.and_then(|t| t.params.iter().find(|p| p.name == name)).is_none_or(|p| {
+        matches!(
+            p.kind,
+            K::Layer | K::PolygonLayer | K::PointLayer | K::LineLayer | K::VectorLayer | K::VectorLayers | K::RasterLayer | K::RasterLayers
+        )
+    })
+}
+
+/// The tool's one main input layer as `params` name it: `target`, then `input`, then `polygons`,
+/// then `zones`, passing over one that isn't a layer ([`declares_layer`]).
+fn single_input<'v>(spec: Option<&rustgis_analysis::ToolSpec>, params: &'v Value) -> Option<(&'static str, &'v str)> {
     ["target", "input", "polygons", "zones"]
         .into_iter()
-        .filter(|k| layer(k))
+        .filter(|k| declares_layer(spec, k))
         .find_map(|k| params.get(k).and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()).map(|name| (k, name)))
 }
 
@@ -12944,8 +12940,32 @@ mod env_extent_tests {
         assert!(messages.iter().any(|m| m.contains("wasn't used") && m.contains("Demo") && m.contains("A")), "{messages:?}");
     }
 
-    /// A plugin's text parameter named as a main input is, holding a layer's name, isn't that
-    /// layer: nothing of it is cut or refused, and the layer input after it is the one cut (#5994).
+    /// The same for the selection a `selectedOnly: false` run sets aside (#5994).
+    #[test]
+    fn a_text_parameter_named_input_keeps_that_layers_selection() {
+        use rustgis_analysis::{ParamKind as K, ParamSpec, ToolSpec};
+        const fn p(name: &'static str, kind: K, default: &'static str) -> ParamSpec {
+            ParamSpec { name, label: name, kind, required: false, default, help: "" }
+        }
+        static TEXT: [ParamSpec; 2] = [p("selectedOnly", K::Bool, "true"), p("input", K::Text, "")];
+        static LAYER: [ParamSpec; 2] = [p("selectedOnly", K::Bool, "true"), p("input", K::VectorLayer, "")];
+        fn dummy(_: &dyn rustgis_analysis::Inputs, _: &Value) -> Result<rustgis_analysis::ToolResult, String> {
+            Err("unused".into())
+        }
+        let mut s = Session::new(crate::Project::default());
+        let id = s.map_mut().add_dataset(named_points("A", &[("a", 1.0, 1.0), ("b", 2.0, 2.0)]));
+        s.map_mut().layer_mut(id).unwrap().selection.push(0);
+        let params = json!({"input": "A", "selectedOnly": false});
+        for (declared, left) in [(&TEXT, 1), (&LAYER, 0)] {
+            let spec = ToolSpec { id: "plugin.demo", name: "Demo", toolbox: "Plugins", summary: "", params: declared, run: dummy };
+            let snap = without_selection(Snapshot::of(&s), Some(&spec), &params);
+            assert_eq!(snap.map.layer_by_name("A").unwrap().selection.len(), left);
+        }
+    }
+
+    /// A plugin's text parameter named as a main input isn't that layer, even when it holds the
+    /// layer's name: nothing of the layer is cut or refused, and the layer input after it is cut
+    /// (#5994).
     #[test]
     fn a_text_parameter_named_as_an_input_is_not_cut_to_the_extent() {
         use rustgis_analysis::{ParamKind as K, ParamSpec, ToolSpec};
