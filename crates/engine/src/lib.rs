@@ -871,9 +871,17 @@ pub struct Notice {
     /// What is known of the failure it says, when it is a command's own error
     /// ([`Session::run_detailed`]).
     failed: Option<rustgis_data::cmd_error::Failed>,
+    /// The layer, by its incarnation, and its field whose date-times it says were taken as UTC.
+    unzoned: Option<(u64, String)>,
 }
 
 impl Notice {
+    /// The layer ([`rustgis_map::Layer::instance_id`]) and field whose date-times without a zone
+    /// it says were taken as UTC: a time zone set on the field settles it.
+    pub fn unzoned(&self) -> Option<(u64, &str)> {
+        self.unzoned.as_ref().map(|(layer, field)| (*layer, field.as_str()))
+    }
+
     /// The cause when this notice describes a classified data loss.
     pub fn loss(&self) -> Option<rustgis_data::loss::LossCode> {
         self.loss
@@ -2017,6 +2025,8 @@ pub(crate) fn edits_features(id: &str) -> bool {
         "edit.copy",
         "edit.elevation",
         "edit.groundToGrid",
+        // Kept with the project's fields, not in the rows a view reads.
+        "edit.fieldTimeZone",
     ];
     id.starts_with("edit.") && !SETTINGS.contains(&id)
 }
@@ -2115,6 +2125,15 @@ impl Session {
         // The engine's tests never add Shapefile indexes to the user's cache (#1230).
         #[cfg(all(test, not(target_arch = "wasm32")))]
         rustgis_data::source::shp::use_temporary_index_dir();
+        // Unpacked zips an ended RustGIS left behind go off the window's thread; a running one's
+        // stay, and if the OS refuses the thread the next unpack sweeps instead.
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            static UNPACK_CLEANED: std::sync::Once = std::sync::Once::new();
+            UNPACK_CLEANED.call_once(|| {
+                let _ = std::thread::Builder::new().name("zip-shp-cleanup".into()).spawn(rustgis_data::source::shp::cleanup_abandoned);
+            });
+        }
         // Trusted native startup publishes tool schemas before restricted metadata consumers run.
         #[cfg(feature = "geolibre")]
         rustgis_geolibre::register();
@@ -4759,6 +4778,16 @@ impl Session {
         self.retain_written_notices(mark);
     }
 
+    /// Says that the last notice is about `field` of `layer`, whose date-times were taken as UTC
+    /// ([`Notice::unzoned`]).
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn offer_time_zone(&mut self, layer: u32, field: &str) {
+        let instance = self.map().layer(layer).map(rustgis_map::Layer::instance_id);
+        if let (Some(instance), Some(notice)) = (instance, self.notices.iter_mut().next_back()) {
+            notice.unzoned = Some((instance, field.to_string()));
+        }
+    }
+
     /// Marks only the still-kept notices since `mark` as describing a confirmed external
     /// write. Call after commit, including for preparation losses published before it. A
     /// failed write or queued browser download must not retain its preparation notices.
@@ -5468,6 +5497,7 @@ impl Session {
                 record: None,
                 command: None,
                 failed: None,
+                unzoned: None,
             });
             return;
         }
@@ -5489,6 +5519,7 @@ impl Session {
             record: Some(record),
             command,
             failed: None,
+            unzoned: None,
         });
         self.notices_given += 1;
         if let Some(code) = loss {
@@ -5620,6 +5651,7 @@ impl Session {
                 record: None,
                 command: None,
                 failed: None,
+                unzoned: None,
             }
         };
         let mut said = self.notices_since(mark).to_vec();
@@ -6198,6 +6230,12 @@ impl Session {
             self.last_camera = None;
             self.history_projection = code;
         }
+    }
+
+    /// Saved model revisions reachable through project Undo or Redo. The
+    /// Designer uses these to retire old confirmations when history is pruned.
+    pub fn model_history_revisions<'a>(&'a self, name: &'a str) -> impl Iterator<Item = u64> + 'a {
+        self.undo.iter().chain(&self.redo).map(move |step| step.0.model_revision(name))
     }
 
     /// How many changes can be undone.

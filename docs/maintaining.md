@@ -232,6 +232,11 @@ The same containers require `dggs-system` when Generate Tessellation or Aggregat
 reader would make A5 cells, warning only that it ignored the key. A blank `system`, `A5` or none
 needs nothing.
 
+The `model-layer-lists` capability protects array inputs on multi-layer step ports, wired
+names containing a semicolon and tool results feeding multi-layer ports. A result can inherit
+a semicolon from its source or get one at run time. Older runners split one such name into
+several layers. A text list of ordinary names still needs no capability.
+
 Every capability a saved command can need, except `table-export-order` (no tool node runs
 `share.exportTable`), also reads a `model.run` whose `graph` is given inline, in a saved task step,
 script line, notebook cell or history entry: each of the graph's tool nodes needs what the same
@@ -487,6 +492,12 @@ Projects with a dBASE encoding override in a layer, table or saved command that 
 dBASE text require `dbf-encoding`. Older readers refuse the project before they can drop the
 setting or read a linked Shapefile with a different decoder. An override on a command whose
 source names a format that ignores it adds no requirement.
+
+Projects with a time zone set on a date-time field (`zone` on a field of a layer or table, #1994),
+or with a saved `edit.fieldTimeZone` command that sets one, require `field-time-zone`, so an older
+reader refuses them instead of comparing those date-times as UTC and saving the project without
+the zone. The zone is an IANA name; a reader whose time-zone database lacks it refuses the project,
+naming it.
 
 Projects with a non-empty definition query on a standalone table (`definition_query` on a table in
 `tables`, #4075) require `table-definition-query`, so an older reader refuses them instead of
