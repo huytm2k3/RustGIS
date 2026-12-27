@@ -569,7 +569,7 @@ fn tool_list() -> Vec<Value> {
         .collect();
     out.push(json!({
         "name": "snapshot",
-        "description": "The map as a PNG image with JSON metadata (mode, size, lon/lat extent, centre, scale, projection, render_settled). mode \"screen\" is exactly what the user sees in the RustGIS window, after waiting up to wait_s for drawing and tiles to finish (desktop app relay only); \"render\" draws the same layers, view and styling offscreen at max_width, which works while the window is hidden; \"auto\" (default) captures the screen when the map is on it. save_path writes the PNG to a file and follows the desktop access level and approval prompts, or the standalone server's --access level (or legacy --yes grant).",
+        "description": "The map as a PNG image with JSON metadata (mode, size, lon/lat extent, centre, scale, projection, render_settled, and, when an offscreen render says what it drew otherwise, notices and losses). mode \"screen\" is exactly what the user sees in the RustGIS window, after waiting up to wait_s for drawing and tiles to finish (desktop app relay only); \"render\" draws the same layers, view and styling offscreen at max_width, which works while the window is hidden; \"auto\" (default) captures the screen when the map is on it. save_path writes the PNG to a file and follows the desktop access level and approval prompts, or the standalone server's --access level (or legacy --yes grant).",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -606,10 +606,21 @@ pub(crate) fn render_snapshot_checked(s: &mut Session, a: &Value, note: Option<&
     let shape = if vw >= 1.0 && vh >= 1.0 { vh / vw } else { 0.625 };
     let width = asked.min(tools::MAX_VIEW / shape.max(f64::MIN_POSITIVE)).max(64.0);
     let height = (width * shape).clamp(64.0, tools::MAX_VIEW);
-    let png = rustgis_engine::cmd::share::map_png(s, Some(width), Some(height), None)?;
+    let (png, notices, losses) = tools::saying(s, |s| rustgis_engine::cmd::share::map_png(s, Some(width), Some(height), None));
+    let png = png?;
     // Tiles still on their way are missing from it.
     let settled = rustgis_engine::render::rustgis_tiles::cache::in_flight() == 0;
-    snapshot_result_checked(s, &png, "render", settled, a, note, scope)
+    let mut result = snapshot_result_checked(s, &png, "render", settled, a, note, scope)?;
+    // What the picture was drawn without, or otherwise than its layers ask (Never silent).
+    if !notices.is_empty()
+        && let Some(text) = result.pointer_mut("/content/1/text")
+        && let Some(Ok(Value::Object(mut meta))) = text.as_str().map(serde_json::from_str)
+    {
+        meta.insert("notices".into(), json!(notices));
+        meta.insert("losses".into(), json!(losses));
+        *text = json!(Value::Object(meta).to_string());
+    }
+    Ok(result)
 }
 
 /// A `snapshot` result, formatted inside its already resumed initiating scope: the image, and the
