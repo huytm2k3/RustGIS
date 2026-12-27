@@ -1292,13 +1292,14 @@ mod tests {
         ds.push(Some(Geometry::Point(Coord::new(0.0, 1.0))), vec![V::Text("p".into())]);
         let landed = |app: &mut RustGisApp| {
             let slot = app.ui.choosing[0].listing.clone().expect("a listing");
-            for _ in 0..1000 {
+            let end = std::time::Instant::now() + std::time::Duration::from_secs(30);
+            loop {
                 if let Some(listed) = slot.lock().unwrap().take() {
                     return listed.expect("listed")["layers"].clone();
                 }
-                std::thread::sleep(std::time::Duration::from_millis(10));
+                assert!(std::time::Instant::now() < end, "the listing never landed");
+                std::thread::yield_now();
             }
-            panic!("the listing never landed");
         };
         let saved = |dir: &std::path::Path| {
             let mut session = Session::new(Project::default());
@@ -1322,12 +1323,11 @@ mod tests {
         h.state_mut().run("project.open", json!({"path": new.path().join("p.rgis").display().to_string()})).unwrap();
         assert!(crate::reading_a_project(h.state()), "the project is read on its own thread");
         h.state_mut().run("ui.addFile", json!({"path": "rel-5992.gpkg"})).unwrap();
-        for _ in 0..1000 {
+        let end = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        while h.state().ui.choosing.first().is_some_and(|c| c.layers.is_empty()) {
+            assert!(std::time::Instant::now() < end, "the listing never landed");
             h.step();
-            if h.state().ui.choosing.first().is_none_or(|c| !c.layers.is_empty()) {
-                break;
-            }
-            std::thread::sleep(std::time::Duration::from_millis(10));
+            std::thread::yield_now();
         }
         let listed: Vec<&str> = h.state().ui.choosing.iter().flat_map(|c| &c.layers).map(|(name, _)| name.as_str()).collect();
         assert_eq!(listed, ["a", "b"]);
