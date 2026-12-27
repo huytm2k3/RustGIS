@@ -962,6 +962,13 @@ pub(super) fn cases(fixture_dir: &std::path::Path) -> Vec<Case> {
         ),
         case("GeoPackage: a row without geometry", "a.gpkg", gpkg_rows(fixture_dir, false), gpkg_rows(fixture_dir, true), Expect::Kept),
         case(
+            "GeoPackage: a feature view that can't be read",
+            "a.gpkg",
+            gpkg_view(fixture_dir, false),
+            gpkg_view(fixture_dir, true),
+            Expect::Classified(LossCode::DroppedFeature, "Requirement 150"),
+        ),
+        case(
             "GeoPackage: the undefined Cartesian system",
             "a.gpkg",
             gpkg_in(fixture_dir, 4326),
@@ -1147,6 +1154,24 @@ fn gpkg_rows(dir: &std::path::Path, unplaced: bool) -> Vec<u8> {
     std::fs::create_dir_all(dir).unwrap();
     let path = dir.join(if unplaced { "unplaced.gpkg" } else { "placed.gpkg" });
     rustgis_engine::data::source::gpkg::write(&rows(unplaced), &path).unwrap();
+    std::fs::read(path).unwrap()
+}
+
+/// [`rows`] as a GeoPackage with a view of them; with `repeated`, the view's first column has one
+/// value in every row, so it can't key the features.
+fn gpkg_view(dir: &std::path::Path, repeated: bool) -> Vec<u8> {
+    std::fs::create_dir_all(dir).unwrap();
+    let path = dir.join(if repeated { "repeated-key.gpkg" } else { "keyed.gpkg" });
+    rustgis_engine::data::source::gpkg::write(&rows(true), &path).unwrap();
+    let c = rusqlite::Connection::open(&path).unwrap();
+    let key = if repeated { "1" } else { "fid" };
+    c.execute_batch(&format!(
+        "CREATE VIEW v AS SELECT {key} AS id, geom FROM a;
+         INSERT INTO gpkg_contents (table_name, data_type, identifier, srs_id) VALUES ('v', 'features', 'v', 4326);
+         INSERT INTO gpkg_geometry_columns VALUES ('v', 'geom', 'POINT', 4326, 0, 0);"
+    ))
+    .unwrap();
+    c.close().unwrap();
     std::fs::read(path).unwrap()
 }
 

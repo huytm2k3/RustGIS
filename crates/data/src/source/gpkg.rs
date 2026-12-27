@@ -342,7 +342,7 @@ impl GpkgSource {
     /// its private copy.
     /// `path` is the file as the caller named it, made absolute. SQLite's own name for it resolves symbolic links
     /// (macOS's temporary folder `/var` is `/private/var`), so it isn't the path to record.
-    fn open_conn(conn: Connection, path: &Path, layer: Option<&str>, id: Option<(u64, u64)>) -> Result<Self> {
+    fn open_conn(mut conn: Connection, path: &Path, layer: Option<&str>, id: Option<(u64, u64)>) -> Result<Self> {
         let tables = feature_tables(&conn)?;
         let mut notes = crate::loss::Notes::new();
         let (table, view_key) = match layer {
@@ -352,14 +352,14 @@ impl GpkgSource {
                     .find(|t| t.eq_ignore_ascii_case(l))
                     .cloned()
                     .ok_or_else(|| DataError::Format(format!("no feature table '{l}' (tables: {})", tables.join(", "))))?;
-                let key = view_key(&conn, &table)?;
+                let key = view_key(&mut conn, &table)?;
                 (table, key)
             }
             None => {
                 // The first that can be read: a view without a usable key doesn't stop the others.
                 let (mut found, mut first_error, mut skipped) = (None, None, Vec::new());
                 for t in &tables {
-                    match view_key(&conn, t) {
+                    match view_key(&mut conn, t) {
                         Ok(key) => {
                             found = Some((t.clone(), key));
                             break;
@@ -1670,13 +1670,15 @@ fn cell_cap(room: usize) -> i32 {
 /// GeoPackage Requirement 150 makes an integer with a value of its own in every row, under any
 /// name. `None` for a table, or a view with a `rowid` column. A view whose first column isn't such
 /// a key is refused, as its features couldn't be told apart.
-fn view_key(conn: &Connection, table: &str) -> Result<Option<String>> {
+fn view_key(conn: &mut Connection, table: &str) -> Result<Option<String>> {
     let view = "SELECT 1 FROM sqlite_master WHERE type = 'view' AND lower(name) = lower(?1)";
     if conn.query_row(view, [table], |_| Ok(())).optional().map_err(err)?.is_none() {
         return Ok(None);
     }
-    let mut st = conn.prepare(&format!("PRAGMA table_info({})", quote(table))).map_err(err)?;
-    let columns: Vec<String> = st.query_map([], |r| r.get(1)).map_err(err)?.collect::<rusqlite::Result<_>>().map_err(err)?;
+    let columns: Vec<String> = conn
+        .prepare(&format!("PRAGMA table_info({})", quote(table)))
+        .and_then(|mut st| st.query_map([], |r| r.get(1))?.collect())
+        .map_err(err)?;
     if columns.iter().any(|c| c.eq_ignore_ascii_case("rowid")) {
         return Ok(None);
     }
@@ -1687,9 +1689,19 @@ fn view_key(conn: &Connection, table: &str) -> Result<Option<String>> {
     };
     let Some(first) = columns.first() else { return Err(unusable("")) };
     let key = quote(first);
-    // Judged by the values, as a computed column declares no type.
+    // Judged by the values, as a computed column declares no type. A view has no index to say its
+    // keys differ, so every row is read, once an open; Cancel stops the statement as it runs.
     let sql = format!("SELECT count(*) = count(DISTINCT CASE WHEN typeof({key}) = 'integer' THEN {key} END) FROM {}", quote(table));
-    if !conn.query_row(&sql, [], |r| r.get::<_, bool>(0)).map_err(err)? {
+    if let Some(probe) = crate::progress::current() {
+        conn.progress_handler(4096, Some(move || probe.cancelled())).map_err(err)?;
+    }
+    let unique = conn.query_row(&sql, [], |r| r.get::<_, bool>(0));
+    conn.progress_handler(0, None::<fn() -> bool>).map_err(err)?;
+    let unique = unique.map_err(|e| match e.sqlite_error_code() {
+        Some(rusqlite::ErrorCode::OperationInterrupted) => DataError::Cancelled,
+        _ => err(e),
+    })?;
+    if !unique {
         return Err(unusable(first));
     }
     Ok(Some(first.clone()))
@@ -2964,6 +2976,27 @@ mod tests {
         assert_eq!(source.info().name, "cities");
         let skipped: Vec<_> = source.info().notes.iter().filter(|n| n.loss == Some(crate::loss::LossCode::DroppedFeature)).collect();
         assert_eq!(skipped.len(), 1, "{:?}", source.info().notes.iter().collect::<Vec<_>>());
+
+        // The browser reader lists a view, and refuses to open it by name.
+        let bytes = super::super::Shared(std::sync::Arc::new(std::fs::read(&path).unwrap()));
+        assert!(super::super::gpkg_mem::layers(bytes.clone()).unwrap().iter().any(|t| t == "view_fid"));
+        let error = super::super::gpkg_mem::GpkgMemSource::open_shared(bytes, Some("view_fid")).err().unwrap().to_string();
+        assert!(error.contains("views aren't read in the browser"), "{error}");
+
+        // Cancel stops the pass over a view's keys.
+        let writer = rusqlite::Connection::open(&path).unwrap();
+        writer
+            .execute_batch(
+                "CREATE VIEW many AS WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 100000)
+                     SELECT i AS fid, NULL AS geom FROM n;
+                 INSERT INTO gpkg_contents (table_name, data_type, identifier, srs_id) VALUES ('many', 'features', 'many', 4326);
+                 INSERT INTO gpkg_geometry_columns VALUES ('many', 'geom', 'POINT', 4326, 0, 0);",
+            )
+            .unwrap();
+        drop(writer);
+        let _stop = crate::progress::also_stop_when(std::sync::Arc::new(true.into()));
+        let cancelled = super::GpkgSource::open(&path, Some("many"));
+        assert!(matches!(cancelled, Err(crate::DataError::Cancelled)), "{:?}", cancelled.err());
     }
 
     #[test]

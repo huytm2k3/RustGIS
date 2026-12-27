@@ -6443,7 +6443,7 @@ struct GpkgAhead {
     /// The feature tables opened ahead on the read thread, with their whole read when Add Data
     /// copies them into the project, by table name (#4901). Carrying the opened source avoids
     /// reopening and rescanning the table (such as mandatory Z/M count scans) on the window thread.
-    features: Vec<(String, OpenedRead)>,
+    features: Vec<(String, rustgis_data::Result<OpenedRead>)>,
 }
 
 /// The feature tables Add Data adds from a GeoPackage on disk, as [`add_source_read`] picks them:
@@ -6570,10 +6570,18 @@ fn gpkg_tables_ahead(p: &Value, path: &str) -> Option<super::reads::ReadWork> {
             if rustgis_data::progress::check().is_err() {
                 break;
             }
-            let Ok(mut src) = rustgis_data::source::open_path(Path::new(&path), Some(&table)) else { continue };
+            // A failure is carried too: opening again on the window thread would repeat its work
+            // (a view's keys read to the end).
+            let mut src = match rustgis_data::source::open_path(Path::new(&path), Some(&table)) {
+                Ok(src) => src,
+                Err(e) => {
+                    features.push((table, Err(e)));
+                    continue;
+                }
+            };
             let whole = copied_read(src.as_mut(), None, &q, Some(&path));
             let cancelled = matches!(whole, Some(Err(rustgis_data::DataError::Cancelled)));
-            features.push((table, (src, whole)));
+            features.push((table, Ok((src, whole))));
             if cancelled {
                 break;
             }
@@ -6940,20 +6948,27 @@ fn add_source_prepared(
     for table in tables {
         let mut table_whole = whole.take();
         // A GeoPackage feature table opened (and copied, if applicable) ahead on the read thread.
+        #[cfg_attr(target_arch = "wasm32", allow(unused_mut))]
+        let mut failed_ahead = None;
         #[cfg(not(target_arch = "wasm32"))]
         if opened.is_none()
             && let Some(t) = &table
             && let Some(i) = gpkg_features.iter().position(|(name, _)| name.eq_ignore_ascii_case(t))
         {
-            let (src, read) = gpkg_features.swap_remove(i).1;
-            opened = Some(src);
-            if table_whole.is_none() {
-                table_whole = read;
+            match gpkg_features.swap_remove(i).1 {
+                Ok((src, read)) => {
+                    opened = Some(src);
+                    if table_whole.is_none() {
+                        table_whole = read;
+                    }
+                }
+                Err(e) => failed_ahead = Some(e),
             }
         }
-        let src = match opened.take() {
-            Some(src) => Ok(src),
-            None => match &origin {
+        let src = match (opened.take(), failed_ahead) {
+            (Some(src), _) => Ok(src),
+            (None, Some(e)) => Err(e),
+            (None, None) => match &origin {
                 Origin::Path(path) => source::open_path_with_crs(Path::new(path), table.as_deref(), &[], lidar_crs.or(parquet_crs)),
                 Origin::Bytes(name, bytes) => {
                     source::open_shared_with_crs(name, bytes.clone(), table.as_deref(), lidar_crs.or(parquet_crs))

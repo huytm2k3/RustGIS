@@ -39987,16 +39987,18 @@ fn a_geopackage_view_that_cant_be_read_doesnt_stop_the_others() {
     assert!(skipped(&clean).is_empty());
 
     let writer = rusqlite::Connection::open(&path).unwrap();
-    for (view, select) in [("a_bad", "1 AS fid, geom"), ("view_fid", "fid, geom")] {
+    // A readable view, and one whose first column repeats.
+    for (view, select) in
+        [("view_fid", "SELECT fid, geom FROM cities"), ("a_bad", "SELECT 1 AS fid, geom FROM cities UNION ALL SELECT 1, geom FROM cities")]
+    {
         writer
             .execute_batch(&format!(
-                "CREATE VIEW {view} AS SELECT {select} FROM cities UNION ALL SELECT {select} FROM cities;
+                "CREATE VIEW {view} AS {select};
                  INSERT INTO gpkg_contents (table_name, data_type, identifier, srs_id) VALUES ('{view}', 'features', '{view}', 4326);
                  INSERT INTO gpkg_geometry_columns VALUES ('{view}', 'geom', 'POINT', 4326, 0, 0);"
             ))
             .unwrap();
     }
-    writer.execute_batch("DROP VIEW view_fid; CREATE VIEW view_fid AS SELECT fid, geom FROM cities;").unwrap();
     drop(writer);
 
     let mut s = Session::new(Project::default());
