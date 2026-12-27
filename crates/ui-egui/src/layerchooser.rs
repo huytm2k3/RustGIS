@@ -304,9 +304,13 @@ fn open_data(app: &mut RustGisApp, path: &str) -> Result<Value, String> {
     let follows_open = false;
     // Asked for while a project opens: listed once it has ([`follow_open`]), as a relative path is
     // read from its folder.
-    let slot = if follows_open { Default::default() } else { start_listing(&app.session, path, folder, stop.clone(), wake) };
+    let (slot, listed) =
+        if follows_open { (Default::default(), path.to_string()) } else { start_listing(&app.session, path, folder, stop.clone(), wake) };
+    // Keyed by the path as given, as it is read before the chooser takes the listed one.
+    #[cfg(not(target_arch = "wasm32"))]
+    let chosen = app.session.package_folder_chosen(path);
     app.ui.choosing.push(Chooser {
-        path: path.to_string(),
+        path: listed,
         listing: Some(slot),
         layers: Vec::new(),
         datasets: false,
@@ -319,7 +323,7 @@ fn open_data(app: &mut RustGisApp, path: &str) -> Result<Value, String> {
         #[cfg(not(target_arch = "wasm32"))]
         follows_open,
         #[cfg(not(target_arch = "wasm32"))]
-        folder: app.session.package_folder_chosen(path),
+        folder: chosen,
         #[cfg(target_arch = "wasm32")]
         folder: None,
         stop,
@@ -328,18 +332,20 @@ fn open_data(app: &mut RustGisApp, path: &str) -> Result<Value, String> {
 }
 
 /// Starts [`list_in_background`] on a thread for `path`, read from the open project's folder
-/// when relative, as Add Data reads it (#5992).
+/// when relative, as Add Data reads it (#5992). Also gives the path listed, which the chooser adds
+/// by, so a Save As to another folder while it is open doesn't change the file added.
 fn start_listing(
     session: &rustgis_engine::Session,
     path: &str,
     folder: Option<std::path::PathBuf>,
     stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
     wake: Option<egui::Context>,
-) -> crate::Slot<Result<Value, String>> {
+) -> (crate::Slot<Result<Value, String>>, String) {
     let params = json!({"path": path});
     let params = session.command_paths("layer.addData", &params);
     let path = params["path"].as_str().unwrap_or(path);
-    list_in_background(path, folder, stop, wake, |slot, work| crate::work_off_frame("rustgis-list-layers", slot, work))
+    let slot = list_in_background(path, folder, stop, wake, |slot, work| crate::work_off_frame("rustgis-list-layers", slot, work));
+    (slot, path.to_string())
 }
 
 /// Lists `path`'s layers (and Add Data's question about it) off the frame: a geodatabase's or
@@ -483,9 +489,10 @@ pub(crate) fn follow_open(app: &mut RustGisApp, was: u64) {
     for c in app.ui.choosing.iter_mut().filter(|c| c.follows_open && c.opened == was) {
         c.opened = opened;
         c.follows_open = false;
-        // The path stays as given: `layer.addData` resolves it for itself.
         let folder = c.folder.clone().or_else(|| app.session.packages_folder_for(&c.path));
-        c.listing = Some(start_listing(&app.session, &c.path, folder, c.stop.clone(), app.frame_ctx.clone()));
+        let (slot, listed) = start_listing(&app.session, &c.path, folder, c.stop.clone(), app.frame_ctx.clone());
+        c.listing = Some(slot);
+        c.path = listed;
     }
     for a in app.ui.folder_asks.iter_mut().filter(|a| a.follows_open && a.opened == was) {
         a.opened = opened;
@@ -1326,7 +1333,11 @@ mod tests {
         let mut app = RustGisApp::new(saved(new.path()));
         add_file(&mut app, "rel-5992.gpkg").unwrap();
         assert_eq!(landed(&mut app), json!(["a", "b"]));
-        assert_eq!(app.ui.choosing[0].path, "rel-5992.gpkg", "added by the path as given");
+        let listed = new.path().join("rel-5992.gpkg").display().to_string();
+        assert_eq!(app.ui.choosing[0].path, listed, "added by the path listed");
+        // A Save As elsewhere while the chooser is open: still that file.
+        app.session.run("project.saveAs", &json!({"path": old.path().join("q.rgis").display().to_string()})).unwrap();
+        assert_eq!(app.ui.choosing[0].path, listed);
 
         // Asked for while a project opens: listed from the folder of the one that opens.
         let mut h = harness(RustGisApp::new(saved(old.path())));
