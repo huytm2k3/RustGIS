@@ -2433,9 +2433,7 @@ fn inputs_of<'a>(
     // piece instead ([`MapInputs::pieces`]).
     if let Some((p, _)) = &mut pieced
         && let Some(e) = snap.env.extent
-        && let Some((param, target)) = ["target", "input", "polygons", "zones"]
-            .into_iter()
-            .find_map(|k| params.get(k).and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()).map(|name| (k, name)))
+        && let Some((param, target)) = single_input(spec, params)
         && !spec.is_some_and(|t| (reads_whole(t.id, param) && param == "input") || selects_in(t.id, param))
         && snap.map.layer_by_name(target).is_some_and(|l| {
             !l.is_raster() && (l.selection.is_empty() || spec.is_some_and(|t| reads_whole(t.id, param))) && l.id == p.layer
@@ -4593,6 +4591,21 @@ fn env_inputs(
     Ok(out)
 }
 
+/// The tool's one main input layer as `params` name it: `target`, then `input`, then `polygons`,
+/// then `zones`. One the tool declares as something other than a layer, as a plugin's text of that
+/// name, is passed over, though its value may name a layer (#5994).
+fn single_input<'v>(spec: Option<&rustgis_analysis::ToolSpec>, params: &'v Value) -> Option<(&'static str, &'v str)> {
+    use rustgis_analysis::ParamKind as K;
+    let layer = |k: &str| {
+        spec.and_then(|t| t.params.iter().find(|p| p.name == k))
+            .is_none_or(|p| matches!(p.kind, K::Layer | K::PolygonLayer | K::PointLayer | K::LineLayer | K::VectorLayer | K::RasterLayer))
+    };
+    ["target", "input", "polygons", "zones"]
+        .into_iter()
+        .filter(|k| layer(k))
+        .find_map(|k| params.get(k).and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()).map(|name| (k, name)))
+}
+
 /// The rows of the tool's main input(s) inside the environment's extent, when unselected: `target`,
 /// then `input`, then `polygons`, then `zones`, or every layer in `inputs` (Merge). Overlay layers
 /// (clip, erase, join, points…) and network layers stay whole.
@@ -4605,10 +4618,7 @@ fn env_rows(
 ) -> Result<EnvRows, String> {
     let mut out = EnvRows::default();
     let Some(e) = env.extent else { return Ok(out) };
-    let single = ["target", "input", "polygons", "zones"]
-        .into_iter()
-        .find_map(|k| params.get(k).and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()).map(|name| (k, name)));
-    if let Some((param, input)) = single {
+    if let Some((param, input)) = single_input(spec, params) {
         // A tool that reads this layer whatever is selected has no selection to put first.
         let whole = spec.is_some_and(|t| reads_whole(t.id, param));
         // Calculate Geometry updates its whole input in place, and a Select tool looks at every
@@ -12921,6 +12931,36 @@ mod env_extent_tests {
         assert!(!out.multi_input);
         assert!(out.rows.is_empty());
         assert!(messages.iter().any(|m| m.contains("wasn't used") && m.contains("Demo") && m.contains("A")), "{messages:?}");
+    }
+
+    /// A plugin's text parameter named as a main input is, holding a layer's name, isn't that
+    /// layer: nothing of it is cut or refused, and the layer input after it is the one cut (#5994).
+    #[test]
+    fn a_text_parameter_named_as_an_input_is_not_cut_to_the_extent() {
+        use rustgis_analysis::{ParamKind as K, ParamSpec, ToolSpec};
+        const fn p(name: &'static str, kind: K) -> ParamSpec {
+            ParamSpec { name, label: name, kind, required: false, default: "", help: "" }
+        }
+        static PARAMS: [ParamSpec; 2] = [p("target", K::Text), p("polygons", K::PolygonLayer)];
+        fn dummy(_: &dyn rustgis_analysis::Inputs, _: &Value) -> Result<rustgis_analysis::ToolResult, String> {
+            Err("unused".into())
+        }
+        let spec = ToolSpec { id: "plugin.demo", name: "Demo", toolbox: "Plugins", summary: "", params: &PARAMS, run: dummy };
+        let mut s = Session::new(crate::Project::default());
+        s.map_mut().add_dataset(named_points("A", &[("a_out", 20.0, 20.0)]));
+        s.map_mut().add_dataset(named_points("B", &[("b_in", 1.0, 1.0), ("b_out", 20.0, 20.0)]));
+        s.project.gp_env.extent = Some(rustgis_geom::Extent::new(-1.0, -1.0, 5.0, 5.0));
+        let full = std::collections::HashMap::new();
+        let run = |params: Value| {
+            let (mut messages, mut losses) = (Vec::new(), Vec::new());
+            let out = env_inputs(s.map(), &full, &s.project.gp_env, Some(&spec), &params, &mut messages, &mut losses);
+            out.map(|out| (out.restricted, out.rows, messages))
+        };
+        let (restricted, rows, _) = run(json!({"target": "A"})).unwrap();
+        assert!(restricted.is_empty() && rows.is_empty(), "{restricted:?} {rows:?}");
+        let (restricted, rows, _) = run(json!({"target": "A", "polygons": "B"})).unwrap();
+        assert_eq!(restricted, ["B"]);
+        assert_eq!(rows.get("b"), Some(&vec![0]));
     }
 }
 
