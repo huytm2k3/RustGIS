@@ -4597,8 +4597,9 @@ fn env_inputs(
 fn single_input<'v>(spec: Option<&rustgis_analysis::ToolSpec>, params: &'v Value) -> Option<(&'static str, &'v str)> {
     use rustgis_analysis::ParamKind as K;
     let layer = |k: &str| {
-        spec.and_then(|t| t.params.iter().find(|p| p.name == k))
-            .is_none_or(|p| matches!(p.kind, K::Layer | K::PolygonLayer | K::PointLayer | K::LineLayer | K::VectorLayer | K::RasterLayer))
+        spec.and_then(|t| t.params.iter().find(|p| p.name == k)).is_none_or(|p| {
+            matches!(p.kind, K::Layer | K::PolygonLayer | K::PointLayer | K::LineLayer | K::VectorLayer | K::VectorLayers | K::RasterLayer)
+        })
     };
     ["target", "input", "polygons", "zones"]
         .into_iter()
@@ -12941,7 +12942,7 @@ mod env_extent_tests {
         const fn p(name: &'static str, kind: K) -> ParamSpec {
             ParamSpec { name, label: name, kind, required: false, default: "", help: "" }
         }
-        static PARAMS: [ParamSpec; 2] = [p("target", K::Text), p("polygons", K::PolygonLayer)];
+        static PARAMS: [ParamSpec; 3] = [p("target", K::Text), p("polygons", K::PolygonLayer), p("zones", K::VectorLayers)];
         fn dummy(_: &dyn rustgis_analysis::Inputs, _: &Value) -> Result<rustgis_analysis::ToolResult, String> {
             Err("unused".into())
         }
@@ -12961,6 +12962,9 @@ mod env_extent_tests {
         let (restricted, rows, _) = run(json!({"target": "A", "polygons": "B"})).unwrap();
         assert_eq!(restricted, ["B"]);
         assert_eq!(rows.get("b"), Some(&vec![0]));
+        // A list of layers is a layer input too.
+        let (restricted, ..) = run(json!({"zones": "B"})).unwrap();
+        assert_eq!(restricted, ["B"]);
     }
 }
 
