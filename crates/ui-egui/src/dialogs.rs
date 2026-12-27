@@ -1555,7 +1555,7 @@ fn save_project(app: &mut RustGisApp, ui: &mut egui::Ui) -> bool {
 /// Whether Escape cancels the dialog `which` as its Cancel does (`chrome::shortcuts`). The ones
 /// drawn by their own modules in [`show`] handle their own keys, or none.
 pub(crate) fn escape_cancels(which: &str) -> bool {
-    !matches!(which, "calculateGeometry" | "reloadData" | "publicationWizard" | "repairSource" | "offlineConflicts")
+    !matches!(which, "reloadData" | "publicationWizard" | "offlineConflicts")
 }
 
 /// The dialogs that rename something.
