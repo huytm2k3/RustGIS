@@ -4099,29 +4099,6 @@ mod tests {
             }
         }
 
-        // With nothing focused, as a dialog opens or once the map is clicked, Escape still cancels it,
-        // and the tool stays (#5376).
-        for which in ["goToXY", "selectByAttributes", "exportLayer", "addUrl", "renameLayer"] {
-            let mut app = RustGisApp::with_sample();
-            app.run("layer.select", json!({"layer": "Cities"})).unwrap();
-            app.run("tool.set", json!({"tool": "select"})).unwrap();
-            let select = app.session.tool;
-            let mut h = whole_app(app);
-            h.state_mut().run("ui.dialog", json!({"name": which})).unwrap();
-            h.run_steps(4);
-            h.ctx.memory_mut(|m| {
-                if let Some(id) = m.focused() {
-                    m.surrender_focus(id);
-                }
-            });
-            h.run_steps(2);
-            assert_eq!(h.state().dialogs.open, Some(which));
-            h.key_press(Key::Escape);
-            h.run_steps(2);
-            assert_eq!(h.state().dialogs.open, None, "{which}: Escape cancels");
-            assert_eq!(h.state().session.tool, select, "{which}: the same Escape changed the tool");
-        }
-
         // Beside a measurement being drawn. Out of the box, Escape is the map's.
         for in_box in [true, false] {
             let mut app = RustGisApp::with_sample();
@@ -4146,6 +4123,46 @@ mod tests {
             let left = (h.state().dialogs.open, h.state().map.sketch_len());
             assert_eq!(left, if in_box { (None, 2) } else { (Some("renameLayer"), 0) }, "in the box {in_box}");
         }
+    }
+
+    /// With nothing focused, as a dialog opens or once the map is clicked, Escape still cancels it,
+    /// and the tool stays (#5376). Just out of the Layers pane's search box, it is still the box's.
+    #[test]
+    fn escape_cancels_a_dialog_with_nothing_focused() {
+        use egui_kittest::kittest::Queryable;
+        let drop_focus = |h: &egui_kittest::Harness<'static, RustGisApp>| {
+            h.ctx.memory_mut(|m| {
+                if let Some(id) = m.focused() {
+                    m.surrender_focus(id);
+                }
+            });
+        };
+        for which in ["goToXY", "selectByAttributes", "exportLayer", "addUrl", "renameLayer"] {
+            let mut app = RustGisApp::with_sample();
+            app.run("layer.select", json!({"layer": "Cities"})).unwrap();
+            app.run("tool.set", json!({"tool": "select"})).unwrap();
+            let select = app.session.tool;
+            let mut h = whole_app(app);
+            h.state_mut().run("ui.dialog", json!({"name": which})).unwrap();
+            h.run_steps(4);
+            drop_focus(&h);
+            h.run_steps(2);
+            assert_eq!(h.state().dialogs.open, Some(which));
+            h.key_press(Key::Escape);
+            h.run_steps(2);
+            assert_eq!(h.state().dialogs.open, None, "{which}: Escape cancels");
+            assert_eq!(h.state().session.tool, select, "{which}: the same Escape changed the tool");
+        }
+
+        let mut h = whole_app(RustGisApp::with_sample());
+        h.state_mut().run("ui.dialog", json!({"name": "goToXY"})).unwrap();
+        h.run_steps(4);
+        h.get_by_role_and_label(egui::accesskit::Role::TextInput, "Search the map").focus();
+        h.run_steps(2);
+        drop_focus(&h);
+        h.key_press(Key::Escape);
+        h.run_steps(2);
+        assert_eq!(h.state().dialogs.open, Some("goToXY"), "the search box's Escape");
     }
 
     /// Escape with a Rename dialog open is still a table cell's while one is being edited, held down
