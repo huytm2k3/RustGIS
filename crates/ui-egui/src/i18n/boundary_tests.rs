@@ -311,20 +311,27 @@ fn kept_text_is_shaped_only_in_a_right_to_left_interface() {
     assert_eq!(from_shown, shown, "a display form is not shaped twice");
 }
 
-/// The title bar shapes the map name after the project's as it does the project's (#5183).
+/// In a right-to-left interface the map name is shaped wherever it is painted: the title bar, the
+/// Layers pane's map row, and the map's and a layout's view tabs (#5183).
 #[test]
-fn the_title_bar_shapes_the_map_name_in_a_right_to_left_interface() {
+fn a_map_name_is_shaped_wherever_it_is_painted_in_a_right_to_left_interface() {
     let mut app = persian();
-    let name = "نقشه GeoPackage";
-    app.session.map_mut().name = name.into();
-    let mut h = egui_kittest::Harness::builder().allow_missing_glyphs().with_size(egui::vec2(1400.0, 40.0)).build_ui_state(
-        |ui, app: &mut RustGisApp| {
-            set_current(fa());
-            crate::chrome::header(app, ui);
-        },
-        app,
-    );
-    h.run();
+    let (map, layout) = ("نقشه GeoPackage", "چیدمان PDF");
+    app.session.map_mut().name = map.into();
+    app.run("layout.new", json!({"name": layout})).unwrap();
+    app.session.active_layout = None;
+    app.ui.right_open.clear();
+    app.ui.right = None;
+    let mut h =
+        egui_kittest::Harness::builder().allow_missing_glyphs().with_size(egui::vec2(1400.0, 900.0)).with_max_steps(64).build_ui_state(
+            |ui, app: &mut RustGisApp| {
+                set_current(fa());
+                app.logic(ui.ctx());
+                app.ui(ui);
+            },
+            app,
+        );
+    h.run_steps(6);
     let painted: Vec<String> = h
         .output()
         .shapes
@@ -334,12 +341,16 @@ fn the_title_bar_shapes_the_map_name_in_a_right_to_left_interface() {
             _ => None,
         })
         .collect();
-    let shown = shaped(name);
+    let (shown_map, shown_layout) = (shaped(map), shaped(layout));
     set_current(Lang::EN);
-    assert_ne!(shown, name);
-    // The separator stays first, beside the project's name.
-    let want = format!("  —  {shown}");
-    assert!(painted.contains(&want), "{painted:?}");
+    assert_ne!(shown_map, map);
+    let count = |want: &str| painted.iter().filter(|t| *t == want).count();
+    // The title bar's separator stays first, beside the project's name.
+    assert_eq!(count(&format!("  —  {shown_map}")), 1, "{painted:?}");
+    // The Layers pane's map row and the map's tab, then the layout's tab.
+    assert_eq!(count(&shown_map), 2, "{painted:?}");
+    assert_eq!(count(&shown_layout), 1, "{painted:?}");
+    assert_eq!(count(map) + count(layout), 0, "{painted:?}");
 }
 
 /// An error a dialog shows is redacted, which keeps it in logical order, and painted as before.

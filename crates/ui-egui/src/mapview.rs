@@ -6396,7 +6396,7 @@ fn view_tab_w(ui: &Ui, name: &str, most: f32) -> f32 {
 /// A view tab's name after its icon, cut short with an ellipsis where the tab is too narrow for it.
 fn paint_tab_name(ui: &Ui, tr: Rect, name: &str, is: bool, t: &Tokens) {
     let (font, color) = if is { (semibold(12.0), t.text) } else { (regular(12.0), t.text_dim) };
-    let mut job = egui::text::LayoutJob::simple_singleline(name.to_string(), font, color);
+    let mut job = egui::text::LayoutJob::simple_singleline(crate::i18n::shaped(name), font, color);
     // From after the icon to a gap before the close button: a little more than the name measured
     // in the regular face, as the tab in view draws it in semibold.
     job.wrap = egui::text::TextWrapping::truncate_at_width((tr.width() - 28.0 - TAB_CLOSE_W - 6.0).max(0.0));

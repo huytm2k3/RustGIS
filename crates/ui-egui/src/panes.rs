@@ -943,7 +943,7 @@ fn contents(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens) {
                 ui.add_space(8.0);
                 let (r, _) = ui.allocate_exact_size(vec2(18.0, 18.0), Sense::hover());
                 icons::paint(ui.painter(), r, "map", t.icon, t.accent);
-                ui.label(egui::RichText::new(&map_name).font(semibold(12.5)));
+                ui.label(egui::RichText::new(crate::i18n::shaped(&map_name)).font(semibold(12.5)));
             })
             .response;
         // The map's row has the map's menu, as its tab does, which pastes copied layers on top
