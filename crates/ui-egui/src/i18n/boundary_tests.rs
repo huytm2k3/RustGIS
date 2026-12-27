@@ -312,7 +312,7 @@ fn kept_text_is_shaped_only_in_a_right_to_left_interface() {
 }
 
 /// In a right-to-left interface the map name is shaped wherever it is painted: the title bar, the
-/// Layers pane's map row, and the map's and a layout's view tabs (#5183).
+/// Layers pane's map row, the Bookmarks pane, and the map's and a layout's view tabs (#5183).
 #[test]
 fn a_map_name_is_shaped_wherever_it_is_painted_in_a_right_to_left_interface() {
     let mut app = persian();
@@ -320,8 +320,10 @@ fn a_map_name_is_shaped_wherever_it_is_painted_in_a_right_to_left_interface() {
     app.session.map_mut().name = map.into();
     app.run("layout.new", json!({"name": layout})).unwrap();
     app.session.active_layout = None;
+    app.run("bookmark.add", json!({"name": "Home"})).unwrap();
     app.ui.right_open.clear();
     app.ui.right = None;
+    app.run("ui.pane.bookmarks", json!({})).unwrap();
     let mut h =
         egui_kittest::Harness::builder().allow_missing_glyphs().with_size(egui::vec2(1400.0, 900.0)).with_max_steps(64).build_ui_state(
             |ui, app: &mut RustGisApp| {
@@ -347,8 +349,9 @@ fn a_map_name_is_shaped_wherever_it_is_painted_in_a_right_to_left_interface() {
     let count = |want: &str| painted.iter().filter(|t| *t == want).count();
     // The title bar's separator stays first, beside the project's name.
     assert_eq!(count(&format!("  —  {shown_map}")), 1, "{painted:?}");
-    // The Layers pane's map row and the map's tab, then the layout's tab.
-    assert_eq!(count(&shown_map), 2, "{painted:?}");
+    // The Layers pane's map row, the map's tab and the Bookmarks pane's heading, then the
+    // layout's tab.
+    assert_eq!(count(&shown_map), 3, "{painted:?}");
     assert_eq!(count(&shown_layout), 1, "{painted:?}");
     assert_eq!(count(map) + count(layout), 0, "{painted:?}");
 }

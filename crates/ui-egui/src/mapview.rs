@@ -6390,7 +6390,8 @@ fn model_tab_name(app: &RustGisApp) -> Option<String> {
 /// A view tab's width: its name, icon, padding and close button, but no wider than `most`, the
 /// strip, so a map too narrow for the whole name still shows the tab (its name cut short).
 fn view_tab_w(ui: &Ui, name: &str, most: f32) -> f32 {
-    (crate::widgets::text_w(ui, name, regular(12.0)) + 46.0 + TAB_CLOSE_W).min(most)
+    // Measured as it is painted: joined letters are not as wide as the name's own.
+    (crate::widgets::text_w(ui, &crate::i18n::shaped(name), regular(12.0)) + 46.0 + TAB_CLOSE_W).min(most)
 }
 
 /// A view tab's name after its icon, cut short with an ellipsis where the tab is too narrow for it.
