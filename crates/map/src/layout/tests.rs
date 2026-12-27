@@ -3798,3 +3798,25 @@ fn a_cut_curve_past_page_limit_keeps_its_points_on_the_clamped_box() {
         assert_eq!(l.clamp().elements_cut, 0);
     }
 }
+
+/// If refitting a cut curve would expand the box so far that kept points collapse below the
+/// duplicate threshold, the original sanitized box and kept points stay intact (#6011).
+#[test]
+fn a_tiny_cut_curve_does_not_collapse_into_an_expanded_straight_line() {
+    let mut l = Layout::new("Layout", 100.0, 80.0);
+    let kind = ElementKind::Line {
+        color: Rgba::rgb(0, 0, 0),
+        width: 1.0,
+        dir: LineDir::Falling,
+        head: LineHead::None,
+        dash: None,
+        points: vec![(0.0, 0.0), (0.0, 0.0), (1e-8, 0.0)],
+    };
+    let id = l.add("Line", (10.0, 10.0, MIN_ELEMENT_MM, MIN_ELEMENT_MM), kind);
+    assert_eq!(l.clamp().elements_cut, 1);
+    let e = l.element(id).unwrap();
+    let ElementKind::Line { points, .. } = &e.kind else { panic!("a line") };
+    assert_eq!((e.x, e.y, e.w, e.h), (10.0, 10.0, MIN_ELEMENT_MM, MIN_ELEMENT_MM));
+    assert_eq!(points.as_slice(), [(0.0, 0.0), (1e-8, 0.0)]);
+    assert_eq!(l.clamp().elements_cut, 0);
+}
