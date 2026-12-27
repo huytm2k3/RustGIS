@@ -4127,34 +4127,48 @@ fn an_older_map_publish_landing_after_a_newer_stopped_one_keeps_what_the_newer_s
     use crate::analysis::control::Control;
     use crate::cmd::exports::{export_land, export_start};
     let _one = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
-    let server = GeoLens::new();
-    let d = dir("map-overlap-stopped");
-    let (mut s, c) = map_session(&server, &d);
-    let other =
-        s.run("connection.new", &json!({"kind": "ogcapi", "address": server.api, "auth": "header", "keyName": "X-Api-Key"})).unwrap();
-    s.run("connection.login", &json!({"id": other["id"], "apiKey": KEY, "allowInsecure": true})).unwrap();
+    // The newer publish is from the same project, or from a copy saved meanwhile.
+    for copied in [false, true] {
+        let server = GeoLens::new();
+        let d = dir("map-overlap-stopped");
+        let (mut s, c) = map_session(&server, &d);
+        let other =
+            s.run("connection.new", &json!({"kind": "ogcapi", "address": server.api, "auth": "header", "keyName": "X-Api-Key"})).unwrap();
+        s.run("connection.login", &json!({"id": other["id"], "apiKey": KEY, "allowInsecure": true})).unwrap();
 
-    // Start an earlier publish, but hold off landing its result.
-    let earlier = export_start(&mut s, "share.publishGeoLens", &json!({"connection": c, "target": "webMap"})).unwrap();
-    let started = earlier.started();
-    let done = earlier.run(&Control::new());
+        // Start an earlier publish, but hold off landing its result.
+        let earlier = export_start(&mut s, "share.publishGeoLens", &json!({"connection": c, "target": "webMap"})).unwrap();
+        let started = earlier.started();
+        let done = earlier.run(&Control::new());
 
-    // Meanwhile a newer publish through another connection sends the renamed layer and stops.
-    s.run("layer.rename", &json!({"layer": "pontos", "name": "points"})).unwrap();
-    analyze_map(&mut s, &other["id"]);
-    server.behaviour.lock().unwrap().refuse_title = Some("outros");
-    publish_map(&mut s, &other["id"], json!({"update": true})).unwrap_err();
-    let newer = map_remote(&s);
-    let layers = |r: &RemoteItem| r.datasets.iter().map(|d| (d.layer.clone(), d.project.clone())).collect::<Vec<_>>();
-    assert!(newer.datasets.iter().any(|d| d.layer == "points" && d.sent), "{newer:?}");
-    assert_eq!(newer.dataset_id, None, "a stopped publish didn't write the map");
+        // Meanwhile a newer publish through another connection sends the renamed layer and stops.
+        s.run("layer.rename", &json!({"layer": "pontos", "name": "points"})).unwrap();
+        if copied {
+            s.run("project.save", &json!({"path": d.0.join("copy.rgis")})).unwrap();
+        }
+        analyze_map(&mut s, &other["id"]);
+        server.behaviour.lock().unwrap().refuse_title = Some("outros");
+        publish_map(&mut s, &other["id"], json!({"update": true})).unwrap_err();
+        let newer = map_remote(&s);
+        assert!(newer.datasets.iter().any(|d| d.layer == "points" && d.sent), "{newer:?}");
+        assert_eq!(newer.dataset_id, None, "a stopped publish didn't write the map");
 
-    // The earlier publish wrote the map, but the newer one's datasets and publisher are kept.
-    export_land(&mut s, started, done).unwrap();
-    let landed = map_remote(&s);
-    assert_eq!(layers(&landed), layers(&newer));
-    assert_eq!((&landed.project, &landed.connection), (&newer.project, &newer.connection));
-    assert!(landed.dataset_id.is_some() && landed.datasets.iter().all(|d| d.sent && d.shown && d.id.is_some()), "{landed:?}");
+        export_land(&mut s, started, done).unwrap();
+        let landed = map_remote(&s);
+        let of = |r: &RemoteItem, layer: &str| {
+            let d = r.datasets.iter().find(|d| d.layer == layer).unwrap();
+            if d.project.is_empty() { r.project.clone() } else { d.project.clone() }
+        };
+        assert_eq!(of(&landed, "points"), newer.project, "{landed:?}");
+        if copied {
+            // The earlier publish wrote the map, so a publish of it from the copy asks first.
+            assert!(landed.project.ends_with("m.rgis"), "{landed:?}");
+            assert_eq!(of(&landed, "outros"), landed.project, "{landed:?}");
+        } else {
+            assert_eq!((&landed.project, &landed.connection), (&newer.project, &newer.connection));
+        }
+        assert!(landed.dataset_id.is_some() && landed.datasets.iter().all(|d| d.sent && d.shown && d.id.is_some()), "{landed:?}");
+    }
 }
 
 /// As above, for a map that shows only layers read from the server, so no dataset is sent.
