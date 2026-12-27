@@ -126,6 +126,8 @@ pub struct Dialogs {
     pub xy_named: String,
     pub d: String,
     pub e: String,
+    /// Escape asked for the open dialog to close (`chrome::shortcuts`).
+    pub(crate) cancel: bool,
     /// Add From Database: load the PostgreSQL table whole, to be edited and saved back.
     pub edit: bool,
     pub mode: &'static str,
@@ -724,6 +726,7 @@ pub fn show(app: &mut RustGisApp, ctx: &egui::Context) {
     record_focus_at_pass_start(ctx);
     crate::crsexplorer::show_for(app, ctx, explorer_center(app.session.map()));
     let Some(which) = app.dialogs.open else {
+        app.dialogs.cancel = false;
         app.dialogs.raise_in = 0;
         return;
     };
@@ -1431,6 +1434,7 @@ pub fn show(app: &mut RustGisApp, ctx: &egui::Context) {
         ctx.move_to_top(shown.response.layer_id);
         ctx.request_repaint();
     }
+    close |= std::mem::take(&mut app.dialogs.cancel);
     if (!open || close) && app.dialogs.open == Some(which) {
         app.dialogs.open = None;
         // Its values read are dropped with the dialog.
@@ -1537,7 +1541,14 @@ fn save_project(app: &mut RustGisApp, ui: &mut egui::Ui) -> bool {
     })
 }
 
-/// The dialogs that rename something: Escape cancels them (`chrome::shortcuts`).
+/// Whether Escape cancels the dialog `which` as its Cancel does (`chrome::shortcuts`). The ones
+/// drawn by their own modules in [`show`] handle their own keys, or none.
+pub(crate) fn escape_cancels(which: &str) -> bool {
+    !matches!(which, "calculateGeometry" | "reloadData" | "publicationWizard" | "repairSource" | "offlineConflicts")
+}
+
+/// The dialogs that rename something.
+#[cfg(test)]
 pub(crate) const RENAMES: [&str; 5] = ["renameLayer", "renameMap", "renameLayout", "renameGroup", "renameServiceGroup"];
 
 /// Opens the Rename dialog `which` as the app does, making what it renames where the sample has

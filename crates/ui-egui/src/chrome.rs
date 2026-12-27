@@ -1256,33 +1256,30 @@ pub fn shortcuts(app: &mut RustGisApp, ctx: &egui::Context) {
         crate::inuse::drop_repeats(app, Key::Escape);
         return;
     }
-    // The repeat-use form is not modal: another pane or an unfinished sketch keeps Escape.
-    let point_dialog_owns_escape = app.dialogs.open == Some("createPointXY")
-        && match ctx.memory(|m| m.focused()) {
-            Some(id) => ctx.read_response(id).is_some_and(|r| r.layer_id.id == egui::Id::unique(("dialog", "createPointXY"))),
+    // Escape cancels a dialog, from its own box or button, or with nothing focused (#5376). It isn't
+    // modal: once another pane takes the focus, Escape is that pane's. What is being drawn keeps the
+    // one that ends it, a drag the one that cancels it, an open list or a composition its own.
+    if let Some(which) = app.dialogs.open.filter(|which| crate::dialogs::escape_cancels(which))
+        && !popup_open
+        && !crate::completion::menu_is_open(ctx)
+        && !crate::crspicker::list_is_open(ctx)
+        && !crate::inuse::clicking(app)
+        && match crate::widgets::escaped_this_pass(ctx).or_else(|| ctx.memory(|m| m.focused())) {
+            Some(id) => ctx.read_response(id).is_some_and(|r| r.layer_id.id == egui::Id::unique(("dialog", which))),
             None => {
                 app.map.sketch_len() == 0
                     && !app.session.map().view.first_person
                     && !crate::boxedit::drawing(app)
                     && !crate::circleedit::drawing(app)
             }
-        };
-    if !popup_open && point_dialog_owns_escape && ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)) {
-        app.dialogs.open = None;
-        return;
-    }
-    // Escape cancels a Rename dialog from its own box or button. It isn't modal: once the map or
-    // another pane is clicked, Escape is theirs. A drag under way keeps the one that cancels it, and a
-    // composition the one that ends it.
-    if let Some(which) = app.dialogs.open.filter(|which| crate::dialogs::RENAMES.contains(which))
-        && !popup_open
-        && !crate::inuse::clicking(app)
-        && crate::widgets::escaped_this_pass(ctx)
-            .and_then(|id| ctx.read_response(id))
-            .is_some_and(|r| r.layer_id.id == egui::Id::unique(("dialog", which)))
-        && ctx.input_mut(|i| !i.events.iter().any(|e| matches!(e, egui::Event::Ime(_))) && i.consume_key(Modifiers::NONE, Key::Escape))
+        }
+        && ctx.input_mut(|i| {
+            !i.events.iter().any(|e| matches!(e, egui::Event::Ime(_))) && pressed(i) && i.consume_key(Modifiers::NONE, Key::Escape)
+        })
     {
-        app.dialogs.open = None;
+        // Closed by the dialog itself, which drops what it was reading ([`crate::dialogs::show`]).
+        app.dialogs.cancel = true;
+        ctx.request_repaint();
         crate::inuse::drop_repeats(app, Key::Escape);
         return;
     }
@@ -4028,14 +4025,14 @@ mod tests {
         assert_ne!(h.state().session.tool, select, "Escape no longer leaves the tool");
 
         // A dialog that isn't modal, open over the page: Escape doesn't take the page from behind it.
-        for (dialog, closes) in [("createPointXY", true), ("goToXY", false)] {
+        for dialog in ["createPointXY", "goToXY"] {
             h.state_mut().ui.backstage = true;
             h.state_mut().dialogs.open = Some(dialog);
             h.run_steps(2);
             h.key_press(Key::Escape);
             h.run_steps(2);
             assert!(h.state().ui.backstage, "Escape closed the page behind {dialog}");
-            assert_eq!(h.state().dialogs.open.is_none(), closes, "{dialog}");
+            assert_eq!(h.state().dialogs.open, None, "{dialog}");
             h.state_mut().dialogs.open = None;
         }
 
@@ -4100,6 +4097,29 @@ mod tests {
                 h.run_steps(2);
                 assert_eq!(h.state().session.tool.code(), "explore", "{which}, typed {typed}: the next Escape is the map's");
             }
+        }
+
+        // With nothing focused, as a dialog opens or once the map is clicked, Escape still cancels it,
+        // and the tool stays (#5376).
+        for which in ["goToXY", "selectByAttributes", "exportLayer", "addUrl", "renameLayer"] {
+            let mut app = RustGisApp::with_sample();
+            app.run("layer.select", json!({"layer": "Cities"})).unwrap();
+            app.run("tool.set", json!({"tool": "select"})).unwrap();
+            let select = app.session.tool;
+            let mut h = whole_app(app);
+            h.state_mut().run("ui.dialog", json!({"name": which})).unwrap();
+            h.run_steps(4);
+            h.ctx.memory_mut(|m| {
+                if let Some(id) = m.focused() {
+                    m.surrender_focus(id);
+                }
+            });
+            h.run_steps(2);
+            assert_eq!(h.state().dialogs.open, Some(which));
+            h.key_press(Key::Escape);
+            h.run_steps(2);
+            assert_eq!(h.state().dialogs.open, None, "{which}: Escape cancels");
+            assert_eq!(h.state().session.tool, select, "{which}: the same Escape changed the tool");
         }
 
         // Beside a measurement being drawn. Out of the box, Escape is the map's.
