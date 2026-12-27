@@ -6934,6 +6934,9 @@ fn add_source_prepared(
     let mut tables_added = 0usize;
     let fields = chosen_fields(p)?;
     let columns = chosen_columns(p)?;
+    // The tables of a whole GeoPackage that couldn't be opened, which the others are added without.
+    let mut table_failures: Vec<String> = Vec::new();
+    let skips_unopened = is_gpkg && selected.is_none();
     for table in tables {
         let mut table_whole = whole.take();
         // A GeoPackage feature table opened (and copied, if applicable) ahead on the read thread.
@@ -6948,8 +6951,8 @@ fn add_source_prepared(
                 table_whole = read;
             }
         }
-        let mut src = match opened.take() {
-            Some(src) => src,
+        let src = match opened.take() {
+            Some(src) => Ok(src),
             None => match &origin {
                 Origin::Path(path) => source::open_path_with_crs(Path::new(path), table.as_deref(), &[], lidar_crs.or(parquet_crs)),
                 Origin::Bytes(name, bytes) => {
@@ -6958,13 +6961,22 @@ fn add_source_prepared(
                 Origin::Postgis(_) | Origin::Mysql(_) | Origin::Sqlserver(_) => {
                     Err(rustgis_data::DataError::Format("the table isn't open".into()))
                 }
+            },
+        };
+        let mut src = match src {
+            Ok(src) => src,
+            Err(e) if skips_unopened && !matches!(e, rustgis_data::DataError::Cancelled) => {
+                table_failures.push(format!("'{}' ({e})", table.as_deref().unwrap_or_default()));
+                continue;
             }
-            .map_err(|e| match (&parquet_crs_given, &attribute_note) {
-                // Opened without the system given, which can't be read: both are said.
-                (Err(crs), _) => format!("{crs}; {}", err(e)),
-                (Ok(_), Some(note)) => format!("{}; {note}", err(e)),
-                (Ok(_), None) => err(e),
-            })?,
+            Err(e) => {
+                return Err(match (&parquet_crs_given, &attribute_note) {
+                    // Opened without the system given, which can't be read: both are said.
+                    (Err(crs), _) => format!("{crs}; {}", err(e)),
+                    (Ok(_), Some(note)) => format!("{}; {note}", err(e)),
+                    (Ok(_), None) => err(e),
+                });
+            }
         };
         // A read made ahead without the system given is made again in it.
         if read_in_given(src.as_mut(), parquet_crs).map_err(err)? {
@@ -7133,6 +7145,23 @@ fn add_source_prepared(
             }
         }
         tables_added += 1;
+    }
+    if !table_failures.is_empty() {
+        // One notice for them all, naming the first few.
+        const NAMED: usize = 5;
+        let count = table_failures.len();
+        let more = if count > NAMED { format!("; and {} more", count - NAMED) } else { String::new() };
+        let reason = format!(
+            "{count} feature table(s) not added: {}{more}",
+            table_failures.iter().take(NAMED).map(String::as_str).collect::<Vec<_>>().join("; ")
+        );
+        if ids.is_empty() && !has_rasters {
+            return Err(match &attribute_note {
+                Some(note) => format!("{label}: {reason}; {note}"),
+                None => format!("{label}: {reason}"),
+            });
+        }
+        s.say(rustgis_data::loss::Note::loss(rustgis_data::loss::LossCode::DroppedFeature, format!("{label}: {reason}")));
     }
     #[cfg(not(target_arch = "wasm32"))]
     let added_coverage = if has_rasters {
