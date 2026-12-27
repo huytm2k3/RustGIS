@@ -1688,6 +1688,11 @@ fn view_key(conn: &mut Connection, table: &str) -> Result<Option<String>> {
         ))
     };
     let Some(first) = columns.first() else { return Err(unusable("")) };
+    // The geometry can't be the key, also where no row is there to show it.
+    let geometry = "SELECT 1 FROM gpkg_geometry_columns WHERE table_name = ?1 AND lower(column_name) = lower(?2)";
+    if conn.query_row(geometry, [table, first], |_| Ok(())).optional().map_err(err)?.is_some() {
+        return Err(unusable(first));
+    }
     let key = quote(first);
     // Judged by the values, as a computed column declares no type. A view has no index to say its
     // keys differ, so every row is read, once an open; Cancel stops the statement as it runs.
@@ -2970,6 +2975,19 @@ mod tests {
         }
         let error = super::GpkgSource::open(&path, Some("a_bad")).err().unwrap().to_string();
         assert!(error.contains("view 'a_bad'") && error.contains("Requirement 150"), "{error}");
+
+        // An empty view starting with its geometry has no key either.
+        let writer = rusqlite::Connection::open(&path).unwrap();
+        writer
+            .execute_batch(
+                "CREATE VIEW geom_first AS SELECT geom, fid FROM cities WHERE 0;
+                 INSERT INTO gpkg_contents (table_name, data_type, identifier, srs_id) VALUES ('geom_first', 'features', 'geom_first', 4326);
+                 INSERT INTO gpkg_geometry_columns VALUES ('geom_first', 'geom', 'POINT', 4326, 0, 0);",
+            )
+            .unwrap();
+        drop(writer);
+        let error = super::GpkgSource::open(&path, Some("geom_first")).err().unwrap().to_string();
+        assert!(error.contains("view 'geom_first'") && error.contains("Requirement 150"), "{error}");
 
         // With no table named, the first that can be read is taken and the refused one said.
         let source = super::GpkgSource::open(&path, None).unwrap();
