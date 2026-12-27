@@ -282,11 +282,16 @@ fn member_names_in_notices_are_bounded_and_clean() {
 #[test]
 fn the_member_a_notice_suggests_is_one_layer_takes() {
     let folder = "a".repeat(100);
-    for names in [vec![format!("{folder}/dem.tif")], vec!["b/slope.tif".to_string(), format!("{folder}/dem.tif")]] {
+    for names in [
+        vec![format!("{folder}/dem.tif")],
+        vec!["b/slope.tif".to_string(), format!("{folder}/dem.tif")],
+        vec![format!("{folder}/dem.tif"), "dem.tif".to_string()],
+    ] {
         let members: Vec<(&str, Vec<u8>)> = names.iter().map(|n| (n.as_str(), tiff(1.0))).collect();
         let bytes = zip(&members);
         let e = read_zip_layers("t.zip", &bytes, &CsvOptions::default()).map(|_| ()).unwrap_err().to_string();
-        let suggested = e.split_once("such as ").expect("a suggestion").1;
+        let after = e.split_once("such as ").expect("a suggestion").1;
+        let suggested = after.split("; ").next().unwrap_or(after);
         assert!(read_zip_geotiff("t.zip", &bytes, suggested).is_ok(), "{e}");
     }
 }
