@@ -4598,7 +4598,17 @@ fn single_input<'v>(spec: Option<&rustgis_analysis::ToolSpec>, params: &'v Value
     use rustgis_analysis::ParamKind as K;
     let layer = |k: &str| {
         spec.and_then(|t| t.params.iter().find(|p| p.name == k)).is_none_or(|p| {
-            matches!(p.kind, K::Layer | K::PolygonLayer | K::PointLayer | K::LineLayer | K::VectorLayer | K::VectorLayers | K::RasterLayer)
+            matches!(
+                p.kind,
+                K::Layer
+                    | K::PolygonLayer
+                    | K::PointLayer
+                    | K::LineLayer
+                    | K::VectorLayer
+                    | K::VectorLayers
+                    | K::RasterLayer
+                    | K::RasterLayers
+            )
         })
     };
     ["target", "input", "polygons", "zones"]
@@ -12942,7 +12952,8 @@ mod env_extent_tests {
         const fn p(name: &'static str, kind: K) -> ParamSpec {
             ParamSpec { name, label: name, kind, required: false, default: "", help: "" }
         }
-        static PARAMS: [ParamSpec; 3] = [p("target", K::Text), p("polygons", K::PolygonLayer), p("zones", K::VectorLayers)];
+        static PARAMS: [ParamSpec; 4] =
+            [p("target", K::Text), p("input", K::RasterLayers), p("polygons", K::PolygonLayer), p("zones", K::VectorLayers)];
         fn dummy(_: &dyn rustgis_analysis::Inputs, _: &Value) -> Result<rustgis_analysis::ToolResult, String> {
             Err("unused".into())
         }
@@ -12962,9 +12973,12 @@ mod env_extent_tests {
         let (restricted, rows, _) = run(json!({"target": "A", "polygons": "B"})).unwrap();
         assert_eq!(restricted, ["B"]);
         assert_eq!(rows.get("b"), Some(&vec![0]));
-        // A list of layers is a layer input too.
+        // A parameter that takes a list of layers is a layer input too.
         let (restricted, ..) = run(json!({"zones": "B"})).unwrap();
         assert_eq!(restricted, ["B"]);
+        // So is a list of rasters, which is never cut, nor passed over for the input after it.
+        let (restricted, ..) = run(json!({"input": "dem", "polygons": "B"})).unwrap();
+        assert!(restricted.is_empty(), "{restricted:?}");
     }
 }
 
