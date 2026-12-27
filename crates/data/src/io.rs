@@ -8001,19 +8001,30 @@ fn names_said(names: &[String]) -> String {
     names_said_with(names, NAMED_MEMBERS, raster_name_said)
 }
 
+/// The GeoTIFF members of `names` that `want` names: by path, or else by file name, not told apart
+/// by case.
+fn geotiffs_named<'a>(names: &'a [String], want: &str) -> Vec<&'a String> {
+    let leaf = |n: &str| n.rsplit('/').next().unwrap_or(n).to_ascii_lowercase();
+    let found: Vec<&String> = names.iter().filter(|n| n.eq_ignore_ascii_case(want)).collect();
+    if !found.is_empty() || want.contains('/') {
+        return found;
+    }
+    names.iter().filter(|n| leaf(n) == leaf(want)).collect()
+}
+
 /// A name `layer` takes for one of the GeoTIFF members `names`, written whole: a short path, else a
-/// short file name no other member has. None when a notice can write no such name whole.
+/// short file name. None when a notice can write no name that means one member alone.
 fn geotiff_example(names: &[String]) -> Option<String> {
-    let whole = |n: &str| n.chars().count() <= NAME_CHARS && !n.chars().any(char::is_control) && n.trim() == n;
+    // As the reader has them: each path once.
+    let mut members = names.to_vec();
+    members.sort();
+    members.dedup();
+    let taken = |n: &str| {
+        let whole = n.chars().count() <= NAME_CHARS && !n.chars().any(char::is_control) && n.trim() == n;
+        whole && geotiffs_named(&members, n).len() == 1
+    };
     let file = |n: &str| n.rsplit('/').next().unwrap_or(n).to_string();
-    if let Some(path) = names.iter().find(|n| whole(n)) {
-        return Some(path.clone());
-    }
-    let mut seen = std::collections::HashMap::<String, usize>::new();
-    for n in names {
-        *seen.entry(file(n).to_ascii_lowercase()).or_default() += 1;
-    }
-    names.iter().map(|n| file(n)).find(|f| whole(f) && seen.get(&f.to_ascii_lowercase()) == Some(&1))
+    names.iter().find(|n| taken(n)).cloned().or_else(|| names.iter().map(|n| file(n)).find(|f| taken(f)))
 }
 
 /// What a zip says of the GeoTIFF members it holds that its layers leave out.
@@ -8094,11 +8105,7 @@ pub fn read_zip_geotiff(zip_name: &str, bytes: &[u8], want: &str) -> Result<ZipG
     let files = zip_file_names(bytes).map_err(|e| fail(error_said(&e)))?;
     let geotiffs: Vec<String> = files.iter().filter(|n| is_zip_geotiff(n)).cloned().collect();
     let want = want.trim();
-    let leaf = |n: &str| n.rsplit('/').next().unwrap_or(n).to_ascii_lowercase();
-    let mut found: Vec<&String> = geotiffs.iter().filter(|n| n.eq_ignore_ascii_case(want)).collect();
-    if found.is_empty() && !want.contains('/') {
-        found = geotiffs.iter().filter(|n| leaf(n) == leaf(want)).collect();
-    }
+    let found = geotiffs_named(&geotiffs, want);
     let member = match found.as_slice() {
         [one] => (*one).clone(),
         [] => {
@@ -20136,6 +20143,11 @@ mod tests {
         // A file name two members share isn't one `layer` takes: the path stays, shortened.
         let twins = [format!("{folder}/x/dem.tif"), format!("{folder}/y/dem.tif")];
         let said = geotiffs_said(&twins);
+        // Paths told apart by case alone aren't, and a path held twice is one member.
+        let cased = ["b/DEM.tif".to_string(), "B/dem.tif".to_string(), "c/slope.tif".to_string()];
+        assert!(geotiffs_said(&cased).ends_with("such as c/slope.tif"), "{}", geotiffs_said(&cased));
+        let twice = [format!("{folder}/dem.tif"), format!("{folder}/dem.tif")];
+        assert!(geotiffs_said(&twice).ends_with("such as dem.tif"), "{}", geotiffs_said(&twice));
         // No short name is its own: nothing is suggested rather than a cut one.
         assert!(said.ends_with("name one with \"layer\""), "{said}");
     }
