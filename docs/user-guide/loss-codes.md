@@ -1129,7 +1129,7 @@ A polygon layer set to be filled outside its polygons drew them filled instead: 
 
 ### `approximated.kept-style` { #approximated.kept-style }
 
-A service refresh got an answer cut short that lacks a field the layer's symbology, marker sizes or labels read. They were kept, as the field may be in what was left out, and draw as unset until an answer brings it.
+A service refresh got an answer cut short that lacks a field the layer's symbology, marker sizes or labels read, or gives no numbers in one they need numbers from. They were kept, as what was left out may supply them, and may draw as unset until an answer does.
 
 **Where you see it:** refreshing a service layer or group (`service.refresh`) whose service answers with only part of its features.
 

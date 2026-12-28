@@ -816,7 +816,7 @@ fn refresh(s: &mut Session, p: &Value) -> CmdResult {
         let count = ("count", kept_style.len().to_string().into());
         let names = kept_style.into_iter().map(Into::into).collect();
         let text = crate::notice_text::NoticeText::format(
-            "{count} layer(s) keep symbology, marker sizes or labels that read fields the cut-short answer lacks ({layers}); they draw as unset until an answer brings the fields",
+            "{count} layer(s) keep symbology, marker sizes or labels that read fields the cut-short answer lacks or doesn't give as the numbers they need ({layers}); they may draw as unset until a whole answer settles them",
             [count, ("layers", crate::notice_text::NoticeText::list_capped(names))],
         );
         s.notify_loss(rustgis_data::loss::LossCode::ApproximatedKeptStyle, text);
