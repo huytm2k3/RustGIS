@@ -145,7 +145,10 @@ pub fn network_links_note(file_name: &str, bytes: &[u8]) -> Option<crate::loss::
     let text = document(file_name, bytes).ok()?;
     let opts = ParsingOptions { allow_dtd: false, nodes_limit: crate::io::XML_NODES, ..ParsingOptions::default() };
     let doc = crate::xml::parse(std::str::from_utf8(&text).ok()?.trim_start_matches('\u{feff}'), opts).ok()?;
-    let count = doc.descendants().filter(|n| n.is_element() && local(n) == "NetworkLink" && names_a_file(n)).count();
+    // Counted by the walk [`read`] makes, so a link it passes over isn't counted here either.
+    let mut reader = Reader::new();
+    reader.walk(doc.root(), &schema_strings(doc.root()), &mut Vec::new(), 0);
+    let count = reader.network_links;
     (count > 0).then(|| {
         let text = format!("{file_name}: {}", links_said(count));
         crate::loss::Note::loss(crate::loss::LossCode::DroppedElement, text)

@@ -4035,7 +4035,7 @@ type KmlFile = (
     Vec<rustgis_data::kml::Layer>,
     Result<OverlaysDrawn, Result<rustgis_data::kml::Overlays, String>>,
     rustgis_data::kml::Stamp,
-    Option<rustgis_data::loss::Note>,
+    Option<String>,
 );
 
 /// The key Add Data's read of the KML or KMZ at `path` from its file is taken by.
@@ -4073,8 +4073,17 @@ fn read_kml_file(p: &Value, path: &str) -> KmlRead {
 /// adds those of one read whole.
 #[cfg(not(target_arch = "wasm32"))]
 fn add_kml_read(s: &mut Session, p: &Value, (full, layers, overlays, _, unread_links): KmlFile) -> CmdResult {
-    if let Some(note) = unread_links {
-        s.notify_loss(rustgis_data::loss::LossCode::DroppedElement, note.text.into());
+    if let Some(said) = unread_links {
+        if layers.is_empty() && !matches!(&overlays, Ok((drawn, _)) if !drawn.is_empty()) {
+            // Refused with why, as a failed add's notices are withdrawn.
+            let why = match &overlays {
+                Ok((_, Some(note))) => format!("; {note}"),
+                Err(Err(e)) => format!("; its ground overlays (pictures) couldn't be read either: {e}"),
+                _ => String::new(),
+            };
+            return Err(format!("{full}: nothing to draw: {said}{why}"));
+        }
+        s.notify_loss(rustgis_data::loss::LossCode::DroppedElement, format!("{full}: {said}").into());
     }
     let overlays = match overlays {
         Ok(drawn) => say_overlays(s, drawn),
@@ -16765,6 +16774,14 @@ mod tests {
                 let (ran, losses) = add(format!("{link}{overlay}"));
                 ran.unwrap();
                 assert!(losses.len() == 1 && losses[0].ends_with(said), "{above}: {losses:?}");
+                // An extension's link isn't one the reader counts.
+                let (ran, losses) = add(format!("{link}<ExtendedData>{link}</ExtendedData>{overlay}"));
+                ran.unwrap();
+                assert!(losses.len() == 1 && losses[0].ends_with(said), "{above}: {losses:?}");
+                // An overlay that can't be drawn: refused, still with why.
+                let (ran, _) = add(format!("{link}{}", overlay.replace("red.png", "gone.png")));
+                let e = ran.unwrap_err();
+                assert!(e.contains(&format!("nothing to draw: {said}")), "{above}: {e}");
                 let (ran, losses) = add(overlay.to_string());
                 ran.unwrap();
                 assert!(losses.is_empty(), "{above}: {losses:?}");
