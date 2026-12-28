@@ -1300,6 +1300,26 @@ mod tests {
         assert!(kept.starts_with("Which layers are visible?") && kept.ends_with("My draft"), "{kept}");
     }
 
+    /// An agent's chat box starts a new line with Shift+Enter, and takes Enter for itself (#6158).
+    #[test]
+    fn shift_enter_starts_a_new_line_in_an_agents_chat() {
+        let mut app = RustGisApp::with_sample();
+        app.assistant.agents_found = Some((Vec::new(), Vec::new()));
+        app.assistant.threads.pane = Some(Pane::new(AgentSpec::from_id("goose").unwrap(), app.session.opened));
+        let mut h = assistant_harness(app);
+        h.run_steps(3);
+        h.get_by_label("Message to the agent").focus();
+        h.run_steps(2);
+        h.key_press_modifiers(egui::Modifiers::SHIFT, egui::Key::Enter);
+        h.run_steps(2);
+        let typed = |h: &egui_kittest::Harness<'_, RustGisApp>| h.state().assistant.threads.pane.as_ref().map(|p| p.input.clone());
+        assert_eq!(typed(&h).as_deref(), Some("\n"), "a new line, and nothing sent");
+        // Nothing but that line to send: Enter is taken all the same, adding no other.
+        h.key_press(egui::Key::Enter);
+        h.run_steps(2);
+        assert_eq!(typed(&h).as_deref(), Some("\n"));
+    }
+
     #[test]
     fn another_ai_is_set_up_in_the_settings() {
         let mut app = RustGisApp::with_sample();
