@@ -19457,6 +19457,42 @@ fn a_streamed_active_layer_does_not_stop_a_delete_in_another() {
     let _ = std::fs::remove_file(path);
 }
 
+/// Cut and Move edit the selection, so an active layer read in place with nothing selected in it
+/// doesn't stop them, and a selected one does though it isn't active (#6053).
+#[test]
+fn cut_and_move_are_judged_by_the_layers_they_edit() {
+    use rustgis_data::{Coord, Dataset, Geometry, GeometryType};
+    let path = grid_fgb("cut-move", 20);
+    let mut s = Session::new(Project::default());
+    let mut d = Dataset::new("other", GeometryType::Point, vec![]);
+    d.push(Some(Geometry::Point(Coord::new(0.0, 0.0))), vec![]);
+    let other = s.map_mut().add_dataset(d);
+    let r = s.run("layer.addData", &json!({"path": path.display().to_string(), "stream": true})).unwrap();
+    let streamed = r["layer"].as_u64().unwrap() as u32;
+    s.map_mut().editing.settings.enabled = true;
+    s.active_layer = Some(streamed);
+    s.map_mut().layer_mut(other).unwrap().selection = vec![0];
+    for (id, p) in [("edit.move", json!({"dx": 10, "dy": 0})), ("edit.cut", Value::Null)] {
+        let ran = s.run(id, &p);
+        assert!(ran.is_ok(), "{id}: {ran:?}");
+        s.active_layer = Some(streamed);
+    }
+    assert!(s.map().layer(other).unwrap().dataset.features.is_empty());
+
+    // Selected in the layer read in place too: refused before anything changes.
+    s.run("edit.undo", &Value::Null).unwrap();
+    s.map_mut().layer_mut(other).unwrap().selection = vec![0];
+    s.map_mut().layer_mut(streamed).unwrap().selection = vec![0];
+    s.active_layer = Some(other);
+    let before = s.map().layer(other).unwrap().dataset.features.geometry(0).cloned();
+    for (id, p) in [("edit.move", json!({"dx": 10, "dy": 0})), ("edit.rotate", json!({"angle": 9})), ("edit.scale", json!({"factor": 2}))] {
+        let e = s.run(id, &p).unwrap_err();
+        assert!(e.contains("read in place"), "{id}: {e}");
+    }
+    assert_eq!(s.map().layer(other).unwrap().dataset.features.geometry(0).cloned(), before);
+    let _ = std::fs::remove_file(path);
+}
+
 #[test]
 fn large_sources_stream_a_view_at_a_time() {
     let path = grid_fgb("big", 150);

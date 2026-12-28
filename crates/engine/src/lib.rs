@@ -3539,6 +3539,16 @@ impl Session {
             // Every layer's selected features go: one read in place among them refuses it.
             return Ok(self.map().layers.iter().find(|l| !l.selection.is_empty() && l.is_streamed()).map(|l| l.id));
         }
+        // Cut takes one layer's selection, and these change every layer's: the layer edited is judged,
+        // not the active one (#6053).
+        if spec.id == "edit.cut" {
+            return Ok(cmd::clipboard::source(self));
+        }
+        if matches!(spec.id, "edit.move" | "edit.rotate" | "edit.scale") {
+            let edited = || self.map().layers.iter().filter(|l| !l.selection.is_empty() && !l.is_raster());
+            let target = edited().find(|l| l.is_streamed()).or_else(|| edited().find(|l| Some(l.id) == active)).or_else(|| edited().next());
+            return Ok(target.map(|l| l.id));
+        }
         if spec.mutates && edits_features(spec.id) {
             let p = if spec.id == "edit.applyShapeConversion" { params.get("preview").unwrap_or(params) } else { params };
             if spec.param_keys().is_some_and(|keys| keys.contains(&"layer")) || spec.id == "edit.applyShapeConversion" {

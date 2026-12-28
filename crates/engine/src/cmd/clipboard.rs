@@ -71,7 +71,7 @@ pub fn commands() -> Vec<C> {
 
 /// The layer whose selection is copied: the active layer if it has one, else the first layer
 /// with selected features.
-fn source(s: &Session) -> Option<u32> {
+pub(crate) fn source(s: &Session) -> Option<u32> {
     let m = s.map();
     s.active_layer
         .and_then(|id| m.layer(id))
