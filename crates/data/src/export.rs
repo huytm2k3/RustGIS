@@ -550,7 +550,7 @@ fn write_chunks_as(
                 }
             }
             if writing && let Some(count) = &mut ring_sides {
-                chunk = count.add(chunk);
+                count.add(&chunk);
                 crate::progress::check()?;
             }
             // Before the places are converted: a feature without one in `crs` loses its heights with it.

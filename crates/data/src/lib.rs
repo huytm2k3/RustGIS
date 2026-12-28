@@ -1439,6 +1439,20 @@ impl Dataset {
         rule: RingSideRule,
         target_omit: Option<&raster::Transformer>,
         buf: &mut Vec<Coord>,
+        pace: impl FnMut(usize) -> bool,
+    ) -> RingSideScan {
+        let geometries = rows.into_iter().map(|i| self.features.geometry(i));
+        self.ring_side_scan_of(geometries, rule, target_omit, buf, pace)
+    }
+
+    /// [`Dataset::ring_side_scan_as`] over each feature's geometry, held as this dataset holds its
+    /// own: its rows' or those of features not put in it.
+    fn ring_side_scan_of<'a>(
+        &self,
+        geometries: impl Iterator<Item = Option<&'a Geometry>>,
+        rule: RingSideRule,
+        target_omit: Option<&raster::Transformer>,
+        buf: &mut Vec<Coord>,
         mut pace: impl FnMut(usize) -> bool,
     ) -> RingSideScan {
         let mut scan = RingSideScan::default();
@@ -1448,12 +1462,12 @@ impl Dataset {
         // Resolved lazily on the first non-empty ring so layers or selections with no rings never
         // fail on an unconvertible coordinate system.
         let mut from: Option<Option<raster::Transformer>> = None;
-        for i in rows {
+        for geometry in geometries {
             if pace(RING_SIDE_FEATURE_OVERHEAD) {
                 scan.stop = Some(RingSideStop::Cancelled);
                 return scan;
             }
-            let Some(Geometry::Polygon(polygons)) = self.features.geometry(i) else { continue };
+            let Some(Geometry::Polygon(polygons)) = geometry else { continue };
             let (mut changing, mut unchecked, mut omitted) = (0usize, 0usize, false);
             // Once one ring of a feature makes its whole feature omitted, its other rings needn't
             // be read.
@@ -2427,7 +2441,7 @@ fn ring_side_stop(scan: &mut RingSideScan, rule: RingSideRule, changing: usize, 
 /// The rings an export written a chunk at a time changes the side of, counted as the chunks pass,
 /// as [`export_notes`] counts them for a layer held whole.
 pub(crate) struct RingSideCount {
-    /// Holds each chunk in turn for the scan: the layer's name and system, and no rows between.
+    /// The layer's name and system, with no rows: what the chunks' geometries are read as.
     chunk: Dataset,
     rule: RingSideRule,
     target_omit: Option<raster::Transformer>,
@@ -2464,16 +2478,14 @@ impl RingSideCount {
         (self.changing, self.unchecked, self.cut_short) = (0, 0, false);
     }
 
-    /// Counts the rings of `features`, held as the source gives them, and hands them back.
-    pub(crate) fn add(&mut self, features: Vec<Feature>) -> Vec<Feature> {
-        self.chunk.features = features.into();
+    /// Counts the rings of `features`, held as the source gives them.
+    pub(crate) fn add(&mut self, features: &[Feature]) {
         let mut pace = |_| progress::check().is_err();
-        let rows = 0..self.chunk.features.len();
-        let scan = self.chunk.ring_side_scan_as(rows, self.rule, self.target_omit.as_ref(), &mut self.buf, &mut pace);
+        let geometries = features.iter().map(|f| f.geometry.as_ref());
+        let scan = self.chunk.ring_side_scan_of(geometries, self.rule, self.target_omit.as_ref(), &mut self.buf, &mut pace);
         self.changing = self.changing.saturating_add(scan.changing);
         self.unchecked = self.unchecked.saturating_add(scan.unchecked);
         self.cut_short |= scan.stop.is_some();
-        std::mem::take(&mut self.chunk.features).into_vec()
     }
 
     pub(crate) fn note(&self, target: &str) -> Option<loss::Note> {
