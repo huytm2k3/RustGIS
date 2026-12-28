@@ -1015,4 +1015,8 @@ fn a_web_page_is_known_past_its_prolog() {
     for grid in grids {
         assert!(!is_html_page(grid), "{grid:?}");
     }
+    // A long prolog is still looked past; one longer than any page's is left to the grid's reader.
+    let after = |comment: usize| format!("<!--{}-->{page}", " ".repeat(comment));
+    assert!(is_html_page(after(1 << 17).as_bytes()));
+    assert!(!is_html_page(after(1 << 20).as_bytes()));
 }

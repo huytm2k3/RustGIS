@@ -11422,21 +11422,25 @@ fn grads_data_file(url: &str, ctl: &[u8], public: bool, room: usize, cells: usiz
 /// Whether a data file's bytes are a web page (an error page answered with a 200), not a grid:
 /// one that starts, past blanks, comments and an XML declaration, with an HTML document's opening,
 /// in UTF-8 or in UTF-16 with its byte order mark. A grid's first byte may be `<`, so only a
-/// page's own tags count.
+/// page's own tags count. Only the first `PAGE_HEAD` characters are looked at, as some callers
+/// are on the interface's thread with a whole data file.
 pub(crate) fn is_html_page(b: &[u8]) -> bool {
-    /// Characters of a UTF-16 page looked at: the data is scanned no further than its prolog.
-    const WIDE_HEAD: usize = 1 << 16;
+    /// Far past any error page's prolog, and quick to search.
+    const PAGE_HEAD: usize = 1 << 20;
     let narrow = |pairs: &[u8], low: usize| -> Vec<u8> {
         let pair = |p: &[u8]| match (p.get(low), p.get(1 - low)) {
             (Some(&c), Some(0)) => c,
             _ => b'?',
         };
-        pairs.as_chunks::<2>().0.iter().take(WIDE_HEAD).map(|p| pair(p)).collect()
+        pairs.as_chunks::<2>().0.iter().take(PAGE_HEAD).map(|p| pair(p)).collect()
     };
     let text = match b {
         [0xFF, 0xFE, rest @ ..] => std::borrow::Cow::Owned(narrow(rest, 0)),
         [0xFE, 0xFF, rest @ ..] => std::borrow::Cow::Owned(narrow(rest, 1)),
-        _ => std::borrow::Cow::Borrowed(b.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(b)),
+        _ => {
+            let b = b.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(b);
+            std::borrow::Cow::Borrowed(b.get(..PAGE_HEAD).unwrap_or(b))
+        }
     };
     let mut rest: &[u8] = &text;
     loop {
