@@ -9,6 +9,7 @@ use rustgis_engine::geom::Coord;
 use rustgis_engine::render::rustgis_tiles::{cache, nldi};
 use serde_json::{Value, json};
 
+use crate::portalsui::AskedIn;
 use crate::{RustGisApp, Slot};
 
 type Answer = Slot<Result<Vec<u8>, String>>;
@@ -69,8 +70,8 @@ pub struct State {
     /// The layers this result added: each one's id and instance, as another project or map
     /// reuses ids.
     layers: Vec<(u32, u64)>,
-    /// The request under way, with the project and map it was asked on ([`context`]).
-    waiting: Option<(Asked, Context, Answer)>,
+    /// The request under way, with the project and map it was asked on.
+    waiting: Option<(Asked, AskedIn, Answer)>,
     pub error: Option<String>,
     pub info: Option<String>,
 }
@@ -96,13 +97,6 @@ impl Default for State {
             info: None,
         }
     }
-}
-
-/// The project and map in view.
-type Context = (u64, u64);
-
-fn context(app: &RustGisApp) -> Context {
-    (app.session.opened, app.session.map().instance_id())
 }
 
 fn fetch(url: &str) -> Answer {
@@ -147,7 +141,7 @@ fn trace(app: &mut RustGisApp, lon: f64, lat: f64) {
     // A local engineering drawing's map has no place on the globe to trace a river from (#1971):
     // neither a click on it nor its centre.
     let drawing = app.session.map().projection == rustgis_engine::map::Projection::Engineering;
-    let on = context(app);
+    let on = AskedIn::now(app);
     let st = &mut app.ui.nldi;
     if drawing {
         st.error = Some(tl!("A local engineering drawing's map has no place on the globe to trace a river from").to_string());
@@ -201,10 +195,11 @@ pub fn poll(app: &mut RustGisApp, ctx: &egui::Context) {
         return;
     };
     let Some((asked, on, _)) = app.ui.nldi.waiting.take() else { return };
-    if on != context(app) {
+    // A failed request still says why.
+    if r.is_ok() && (on.project_replaced(app) || on.other_map(app)) {
         let left = tl!("The project or map changed while the NLDI answered: nothing was added. Ask again on the map you want it on.");
         app.ui.nldi.error = Some(left.to_string());
-        app.session.notify(left, false);
+        app.session.notify(left, true);
         return;
     }
     let text = |b: Vec<u8>| String::from_utf8(b).map_err(|_| "the NLDI's answer isn't UTF-8 text".to_string());
@@ -270,7 +265,7 @@ fn landed(app: &mut RustGisApp, v: &Value) {
 
 /// Plots the source picked along the navigation, loading the sources first.
 fn navigate(app: &mut RustGisApp) {
-    let on = context(app);
+    let on = AskedIn::now(app);
     let st = &mut app.ui.nldi;
     st.error = None;
     let Some(comid) = st.comid else {
@@ -363,7 +358,7 @@ pub fn pane(app: &mut RustGisApp, ui: &mut egui::Ui) {
         && let Some(comid) = app.ui.nldi.comid
     {
         app.ui.nldi.error = None;
-        let on = context(app);
+        let on = AskedIn::now(app);
         app.ui.nldi.waiting = Some((Asked::Basin { comid }, on, fetch(&nldi::basin_url(comid))));
     }
     ui.separator();
@@ -469,9 +464,10 @@ mod tests {
             let mut app = RustGisApp::with_sample();
             let slot: Answer = Slot::default();
             *slot.lock().unwrap() = Some(Ok(line.clone().into_bytes()));
-            app.ui.nldi.waiting = Some((Asked::Line { lon: -100.0, lat: 40.0, snapped: None }, context(&app), slot));
+            app.ui.nldi.waiting = Some((Asked::Line { lon: -100.0, lat: 40.0, snapped: None }, AskedIn::now(&app), slot));
             match change {
-                Some("project") => app.session = RustGisApp::with_sample().session,
+                // Another project, with the same map in view: only its generation differs.
+                Some("project") => app.session.opened += 1,
                 Some(_) => {
                     app.run("map.new", json!({})).unwrap();
                 }

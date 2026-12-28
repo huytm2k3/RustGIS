@@ -9,16 +9,9 @@ use rustgis_engine::render::rustgis_tiles::earthdata::{self, Collection, Granule
 use rustgis_engine::render::rustgis_tiles::{address::Reach, cache};
 use serde_json::{Value, json};
 
+use crate::portalsui::AskedIn;
 use crate::stacui::Footprints;
 use crate::{RustGisApp, Slot};
-
-/// The project and map a search was asked on ([`context`]).
-type Context = (u64, u64);
-
-/// The project and map in view.
-fn context(app: &RustGisApp) -> Context {
-    (app.session.opened, app.session.map().instance_id())
-}
 
 /// An answer, with the reach it was read at.
 type Answer = Slot<Result<(Vec<u8>, Reach), String>>;
@@ -79,7 +72,7 @@ pub struct State {
     was_remembered: bool,
     /// Preview pictures, by address.
     thumbs: std::collections::HashMap<String, Thumb>,
-    waiting: Option<(Asked, Context, Answer)>,
+    waiting: Option<(Asked, AskedIn, Answer)>,
     pub error: Option<String>,
     pub info: Option<String>,
 }
@@ -155,10 +148,11 @@ pub fn poll(app: &mut RustGisApp, ctx: &egui::Context) {
     };
     let Some((asked, asked_on, _)) = app.ui.earthaccess.waiting.take() else { return };
     // Granules are searched where their map is, and drawn on it: never on another one.
-    if matches!(asked, Asked::Granules { .. }) && asked_on != context(app) {
+    // A failed search still says why.
+    if matches!(asked, Asked::Granules { .. }) && r.is_ok() && (asked_on.project_replaced(app) || asked_on.other_map(app)) {
         let left = tl!("The project or map changed while the granules were searched for: nothing was listed or drawn. Search again.");
         app.ui.earthaccess.error = Some(left.to_string());
-        app.session.notify(left, false);
+        app.session.notify(left, true);
         return;
     }
     let reach = r.as_ref().map_or(Reach::Public, |(_, reach)| *reach);
@@ -243,7 +237,7 @@ fn search_collections(app: &mut RustGisApp, more: bool) {
         &json!({"keyword": st.keyword, "cloudHosted": st.cloud, "limit": 20, "page": page}),
     ) {
         Ok(url) => {
-            let on = context(app);
+            let on = AskedIn::now(app);
             app.ui.earthaccess.waiting = Some((Asked::Collections { more, page }, on, fetch(&url)));
         }
         Err(e) => st.error = Some(e),
@@ -257,7 +251,7 @@ fn search_granules(app: &mut RustGisApp, more: bool) {
     let p = json!({"collection": c.id, "start": st.start, "end": st.end, "limit": PAGE, "page": page});
     match rustgis_engine::cmd::earthdata::granules_query(&app.session, &p) {
         Ok(url) => {
-            let on = context(app);
+            let on = AskedIn::now(app);
             let st = &mut app.ui.earthaccess;
             st.error = None;
             st.waiting = Some((Asked::Granules { more, page }, on, fetch(&url)));
@@ -408,7 +402,7 @@ pub fn pane(app: &mut RustGisApp, ui: &mut egui::Ui) {
     if let Some(short) = preset {
         app.ui.earthaccess.error = None;
         let url = earthdata::collections_url("", Some(&short), false, 50, 1);
-        let on = context(app);
+        let on = AskedIn::now(app);
         app.ui.earthaccess.waiting = Some((Asked::Preset(short), on, fetch(&url)));
     }
     if go || more_sets {
@@ -802,9 +796,10 @@ mod tests {
             let mut app = RustGisApp::with_sample();
             let slot: Answer = Slot::default();
             *slot.lock().unwrap() = Some(Ok((answer.clone().into_bytes(), Reach::Public)));
-            app.ui.earthaccess.waiting = Some((Asked::Granules { more: false, page: 1 }, context(&app), slot));
+            app.ui.earthaccess.waiting = Some((Asked::Granules { more: false, page: 1 }, AskedIn::now(&app), slot));
             match change {
-                Some("project") => app.session = RustGisApp::with_sample().session,
+                // Another project, with the same map in view: only its generation differs.
+                Some("project") => app.session.opened += 1,
                 Some(_) => {
                     app.run("map.new", json!({})).unwrap();
                 }
