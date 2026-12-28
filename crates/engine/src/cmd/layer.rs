@@ -4030,8 +4030,13 @@ type KmlRead = Result<KmlFile, String>;
 /// A KML or KMZ read from its file: the full path, the layers, the ground overlays drawn or, with a
 /// layer picked, left out, and the file's version as it was read.
 #[cfg(not(target_arch = "wasm32"))]
-type KmlFile =
-    (String, Vec<rustgis_data::kml::Layer>, Result<OverlaysDrawn, Result<rustgis_data::kml::Overlays, String>>, rustgis_data::kml::Stamp);
+type KmlFile = (
+    String,
+    Vec<rustgis_data::kml::Layer>,
+    Result<OverlaysDrawn, Result<rustgis_data::kml::Overlays, String>>,
+    rustgis_data::kml::Stamp,
+    Option<rustgis_data::loss::Note>,
+);
 
 /// The key Add Data's read of the KML or KMZ at `path` from its file is taken by.
 #[cfg(not(target_arch = "wasm32"))]
@@ -4061,13 +4066,16 @@ fn read_kml_file(p: &Value, path: &str) -> KmlRead {
         Ok(found) if !picked => Ok(draw_overlays(&full, found, true, Some(room)).map_err(|e| e.to_string())?),
         found => Err(found),
     };
-    Ok((full, read.layers, overlays, read.stamp))
+    Ok((full, read.layers, overlays, read.stamp, read.unread_links))
 }
 
 /// Adds the layers and ground overlays of a KML or KMZ read from its file, as [`add_layers`]
 /// adds those of one read whole.
 #[cfg(not(target_arch = "wasm32"))]
-fn add_kml_read(s: &mut Session, p: &Value, (full, layers, overlays, _): KmlFile) -> CmdResult {
+fn add_kml_read(s: &mut Session, p: &Value, (full, layers, overlays, _, unread_links): KmlFile) -> CmdResult {
+    if let Some(note) = unread_links {
+        s.notify_loss(rustgis_data::loss::LossCode::DroppedElement, note.text.into());
+    }
     let overlays = match overlays {
         Ok(drawn) => say_overlays(s, drawn),
         Err(found) => {
@@ -5380,7 +5388,12 @@ pub(crate) fn add_layers(
         None => match rustgis_data::io::read_layers(file_name, bytes) {
             Ok(r) => r,
             // A document of overlays only.
-            Err(_) if !overlays.is_empty() => Vec::new(),
+            Err(_) if !overlays.is_empty() => {
+                if let Some(note) = kml.then(|| rustgis_data::kml::network_links_note(file_name, bytes)).flatten() {
+                    s.notify_loss(rustgis_data::loss::LossCode::DroppedElement, note.text.into());
+                }
+                Vec::new()
+            }
             Err(e) => return Err(e.to_string()),
         },
     };
@@ -16713,6 +16726,50 @@ mod tests {
             s.run("layer.addData", &p).unwrap();
             assert_eq!(s.map().layers.len(), 2);
         });
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// #6053: a document of NetworkLinks says they aren't read, alone or beside ground
+    /// overlays, read whole or from its file; without them nothing is said.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn unread_network_links_are_said_without_a_layer() {
+        let dir = std::env::temp_dir().join(format!("rustgis-kml-links-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("links.kml");
+        let link = "<NetworkLink><Link><href>other.kml</href></Link></NetworkLink>";
+        let overlay = "<GroundOverlay><name>Over</name><Icon><href>red.png</href></Icon><LatLonBox><north>41</north><south>40</south><east>11</east><west>10</west></LatLonBox></GroundOverlay>";
+        let mut red = tiny_skia::Pixmap::new(8, 8).unwrap();
+        red.fill(tiny_skia::Color::from_rgba8(255, 0, 0, 255));
+        std::fs::write(dir.join("red.png"), red.encode_png().unwrap()).unwrap();
+        let p = json!({"path": path.to_str().unwrap()});
+        let said = "1 link to another KML file (NetworkLink) was left out; the file it names isn't read";
+        for above in [u64::MAX, 0] {
+            rustgis_data::kml::with_reads_from_file_above(above, || {
+                let add = |body: String| {
+                    std::fs::write(&path, format!(r#"<kml xmlns="http://www.opengis.net/kml/2.2"><Document>{body}</Document></kml>"#))
+                        .unwrap();
+                    let mut s = Session::new(crate::Project::default());
+                    let ran = s.run("layer.addData", &p);
+                    let losses: Vec<String> = s
+                        .notices
+                        .iter()
+                        .filter(|n| n.loss() == Some(rustgis_data::loss::LossCode::DroppedElement))
+                        .map(|n| n.text.to_string())
+                        .collect();
+                    (ran, losses)
+                };
+                let (ran, _) = add(link.to_string());
+                let e = ran.unwrap_err();
+                assert!(e.ends_with(&format!("nothing to draw: {said}")), "{above}: {e}");
+                let (ran, losses) = add(format!("{link}{overlay}"));
+                ran.unwrap();
+                assert!(losses.len() == 1 && losses[0].ends_with(said), "{above}: {losses:?}");
+                let (ran, losses) = add(overlay.to_string());
+                ran.unwrap();
+                assert!(losses.is_empty(), "{above}: {losses:?}");
+            });
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 
