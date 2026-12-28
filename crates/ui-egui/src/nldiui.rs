@@ -195,8 +195,9 @@ pub fn poll(app: &mut RustGisApp, ctx: &egui::Context) {
         return;
     };
     let Some((asked, on, _)) = app.ui.nldi.waiting.take() else { return };
-    // A failed request still says why.
-    if r.is_ok() && (on.project_replaced(app) || on.other_map(app)) {
+    // A failed request still says why, except a flowtrace: it isn't the last one asked, and
+    // falling back from it would only have the next answer dropped.
+    if (r.is_ok() || matches!(asked, Asked::Trace { .. })) && (on.project_replaced(app) || on.other_map(app)) {
         let left = tl!("The project or map changed while the NLDI answered: nothing was added. Ask again on the map you want it on.");
         app.ui.nldi.error = Some(left.to_string());
         app.session.notify(left, true);
@@ -479,6 +480,18 @@ mod tests {
             assert_eq!(app.session.map().layers.len(), layers + added, "{change:?}: {:?}", app.ui.nldi.error);
             assert_eq!(app.ui.nldi.error.is_some(), change.is_some(), "{change:?}: {:?}", app.ui.nldi.error);
         }
+    }
+
+    #[test]
+    fn a_late_failed_flowtrace_does_not_fall_back_on_another_map() {
+        let mut app = RustGisApp::with_sample();
+        let slot: Answer = Slot::default();
+        *slot.lock().unwrap() = Some(Err("unreachable".into()));
+        app.ui.nldi.waiting = Some((Asked::Trace { lon: -100.0, lat: 40.0, direction: "down" }, AskedIn::now(&app), slot));
+        app.run("map.new", json!({})).unwrap();
+        poll(&mut app, &egui::Context::default());
+        assert!(app.ui.nldi.waiting.is_none() && app.ui.nldi.info.is_none(), "{:?}", app.ui.nldi.info);
+        assert!(app.ui.nldi.error.is_some());
     }
 
     /// Clear NLDI result removes the layers the result added, not those that have their ids in
