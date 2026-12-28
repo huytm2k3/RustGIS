@@ -626,7 +626,8 @@ mod tests {
             assert!(app.ui.geocode.job.is_none(), "{switch}: {said:?}");
             match switch {
                 "none" => {
-                    assert!(said.is_empty(), "{said:?}");
+                    // B has no answer, as a row edited after its address was sent has none.
+                    assert!(said.len() == 1 && said[0].starts_with("1 of 2 rows have no answer"), "{said:?}");
                     assert_eq!(layers(&app), had + 1);
                 }
                 "map" => {
