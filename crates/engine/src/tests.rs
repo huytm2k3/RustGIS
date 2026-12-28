@@ -14089,6 +14089,7 @@ fn a_script_simulates_in_a_layer_a_tool_before_it_updated() {
 
 /// A script that updates a layer held in Web Mercator and then reads it takes what was made ahead:
 /// the copy's layer and this one each convert the tool's rows, into rows that are equal, not shared.
+/// Asked on its own, each is still refused when a value changed in the meantime.
 #[cfg(not(target_arch = "wasm32"))]
 #[test]
 fn a_script_reads_ahead_a_layer_a_tool_before_it_updated() {
@@ -14096,24 +14097,34 @@ fn a_script_reads_ahead_a_layer_a_tool_before_it_updated() {
     use rustgis_data::raster::Crs::WebMercator;
     use rustgis_data::{Dataset, Geometry, GeometryType};
     use rustgis_geom::Coord;
-    for (command, params) in [
+    for ((command, params), changed) in [
         ("analysis.route", json!({"layer": "Roads", "from": [10.0, 45.0], "to": [10.1, 45.1], "name": "Path"})),
         ("data.similar", json!({"layer": "Roads", "row": 0, "count": 1})),
         ("topology.validate", json!({})),
-    ] {
+    ]
+    .into_iter()
+    .flat_map(|c| [(c.clone(), false), (c, true)])
+    {
         let mut s = Session::new(Project::default());
-        let mut ds = Dataset::new("Roads", GeometryType::Polyline, vec![]);
+        let mut ds = Dataset::new("Roads", GeometryType::Polyline, vec![rustgis_data::Field::new("n", rustgis_data::FieldType::Integer)]);
         for x in [10.0, 11.0] {
-            ds.push(Some(Geometry::Line(vec![vec![Coord::new(x, 45.0), Coord::new(x + 0.1, 45.1)]])), vec![]);
+            ds.push(Some(Geometry::Line(vec![vec![Coord::new(x, 45.0), Coord::new(x + 0.1, 45.1)]])), vec![rustgis_data::Value::Int(1)]);
         }
         ds.hold_as(WebMercator, Some(WebMercator)).unwrap();
         crate::cmd::layer::add_dataset(&mut s, ds);
         s.run("topology.rules", &json!({"add": {"rule": "mustNotHaveDangles", "layer": "Roads"}})).unwrap();
         let script = format!("gp.run {}\n{command} {params}", json!({"tool": "calculateGeometry", "params": {"input": "Roads"}}));
-        let read = crate::cmd::reads::read_ahead(&mut s, "script.run", &json!({"script": script})).unwrap();
+        // A script would run its tool again on the changed layer, so the command is asked alone.
+        let (asked, params) = if changed { (command, params) } else { ("script.run", json!({"script": script})) };
+        let read = crate::cmd::reads::read_ahead(&mut s, asked, &params).unwrap();
         let read = std::thread::spawn(move || read.run(&Control::new())).join().unwrap().unwrap();
-        let landed = crate::cmd::reads::read_land(&mut s, read);
-        assert!(landed.is_ok(), "{command}: {landed:?}");
+        if changed {
+            s.run("edit.setValue", &json!({"layer": "Roads", "row": 1, "field": "n", "value": 2})).unwrap();
+        }
+        match crate::cmd::reads::read_land(&mut s, read) {
+            Ok(_) => assert!(!changed, "{command}: a changed value landed"),
+            Err(e) => assert!(changed && e.contains("again"), "{command}: {e}"),
+        }
     }
 }
 
