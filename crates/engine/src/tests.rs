@@ -19479,18 +19479,77 @@ fn cut_and_move_are_judged_by_the_layers_they_edit() {
     }
     assert!(s.map().layer(other).unwrap().dataset.features.is_empty());
 
+    // The others are let past the check too, to say what they need of the selection.
+    s.run("edit.undo", &Value::Null).unwrap();
+    s.map_mut().layer_mut(other).unwrap().selection = vec![0];
+    for id in ["edit.flip", "edit.merge", "edit.explode"] {
+        s.active_layer = Some(streamed);
+        let ran = s.run(id, &Value::Null);
+        assert!(!format!("{ran:?}").contains("read in place"), "{id}: {ran:?}");
+    }
+    s.run("edit.cut", &Value::Null).unwrap();
+
     // Selected in the layer read in place too: refused before anything changes.
     s.run("edit.undo", &Value::Null).unwrap();
     s.map_mut().layer_mut(other).unwrap().selection = vec![0];
     s.map_mut().layer_mut(streamed).unwrap().selection = vec![0];
     s.active_layer = Some(other);
     let before = s.map().layer(other).unwrap().dataset.features.geometry(0).cloned();
-    for (id, p) in [("edit.move", json!({"dx": 10, "dy": 0})), ("edit.rotate", json!({"angle": 9})), ("edit.scale", json!({"factor": 2}))] {
+    let line = json!({"line": {"type": "LineString", "coordinates": [[0, -1], [0, 1]]}});
+    for (id, p) in [
+        ("edit.move", json!({"dx": 10, "dy": 0})),
+        ("edit.merge", Value::Null),
+        ("edit.explode", Value::Null),
+        ("edit.split", json!({"lon": 0, "lat": 0})),
+        ("edit.cutPolygon", line.clone()),
+        ("edit.reshape", line.clone()),
+    ] {
         let e = s.run(id, &p).unwrap_err();
         assert!(e.contains("read in place"), "{id}: {e}");
     }
     assert_eq!(s.map().layer(other).unwrap().dataset.features.geometry(0).cloned(), before);
+
+    // A script's Cut that names the layer is judged by it, as its step runs on it.
+    s.active_layer = Some(streamed);
+    let ran = s.run("script.run", &json!({"script": "edit.cut {\"layer\": \"other\"}"}));
+    assert!(ran.is_ok(), "{ran:?}");
+    assert!(s.map().layer(other).unwrap().dataset.features.is_empty());
     let _ = std::fs::remove_file(path);
+}
+
+/// Rotate, Scale and Flip leave points as they are, so points selected in a layer read in place
+/// don't stop them, and lines selected there do (#6053).
+#[test]
+fn rotate_scale_and_flip_are_judged_by_what_they_change() {
+    use rustgis_data::{Coord, Dataset, Geometry, GeometryType};
+    let line = || Geometry::Line(vec![vec![Coord::new(0.0, 0.0), Coord::new(1.0, 1.0)]]);
+    let mut lines = Dataset::new("lines", GeometryType::Polyline, vec![]);
+    lines.push(Some(line()), vec![]);
+    let line_path = std::env::temp_dir().join(format!("rustgis-engine-{}-lines.fgb", std::process::id()));
+    rustgis_data::io::write_path(&lines, &line_path).unwrap();
+    let points = grid_fgb("rotate-points", 20);
+    let commands = [("edit.rotate", json!({"angle": 9})), ("edit.scale", json!({"factor": 2})), ("edit.flip", Value::Null)];
+    for (path, stops) in [(&points, false), (&line_path, true)] {
+        let mut s = Session::new(Project::default());
+        let other = s.map_mut().add_dataset(lines.clone());
+        let r = s.run("layer.addData", &json!({"path": path.display().to_string(), "stream": true})).unwrap();
+        let streamed = r["layer"].as_u64().unwrap() as u32;
+        s.map_mut().editing.settings.enabled = true;
+        // Its rows, as the map reads them.
+        let v = view_of(&mut s, rustgis_geom::Extent::new(-180.0, -80.0, 180.0, 80.0));
+        crate::render::render_png(s.map_mut(), &v).unwrap();
+        assert!(!s.map().layer(streamed).unwrap().dataset.features.is_empty());
+        for (id, p) in &commands {
+            s.map_mut().layer_mut(other).unwrap().selection = vec![0];
+            s.map_mut().layer_mut(streamed).unwrap().selection = vec![0];
+            s.active_layer = Some(other);
+            let ran = s.run(id, p);
+            assert_eq!(ran.as_ref().is_err_and(|e| e.contains("read in place")), stops, "{id}: {ran:?}");
+            assert_eq!(ran.is_ok(), !stops, "{id}: {ran:?}");
+        }
+    }
+    let _ = std::fs::remove_file(points);
+    let _ = std::fs::remove_file(line_path);
 }
 
 #[test]

@@ -3519,8 +3519,7 @@ impl Session {
     }
 
     /// Resolves only existing edit contracts, never an Inputs dependency as a write target.
-    /// Selection-wide commands retain their existing active-layer preflight, except Delete, which is
-    /// judged by the layers it deletes from.
+    /// A command that edits the selection is judged by the layers it edits, not the active one.
     fn edit_preflight_target(
         &self,
         spec: &CommandSpec,
@@ -3539,14 +3538,34 @@ impl Session {
             // Every layer's selected features go: one read in place among them refuses it.
             return Ok(self.map().layers.iter().find(|l| !l.selection.is_empty() && l.is_streamed()).map(|l| l.id));
         }
-        // Cut takes one layer's selection, and these change every layer's: the layer edited is judged,
-        // not the active one (#6053).
+        // Cut takes one layer's selection (#6053).
         if spec.id == "edit.cut" {
-            return Ok(cmd::clipboard::source(self));
+            return Ok(cmd::clipboard::source_from(self, active));
         }
-        if matches!(spec.id, "edit.move" | "edit.rotate" | "edit.scale") {
-            let edited = || self.map().layers.iter().filter(|l| !l.selection.is_empty() && !l.is_raster());
-            let target = edited().find(|l| l.is_streamed()).or_else(|| edited().find(|l| Some(l.id) == active)).or_else(|| edited().next());
+        // These change every layer's selection, or the one layer that holds it.
+        if matches!(
+            spec.id,
+            "edit.move"
+                | "edit.rotate"
+                | "edit.scale"
+                | "edit.flip"
+                | "edit.merge"
+                | "edit.explode"
+                | "edit.split"
+                | "edit.cutPolygon"
+                | "edit.reshape"
+        ) {
+            // Rotate and Scale leave points as they are, and Flip changes only lines.
+            let changes = |l: &rustgis_map::Layer| {
+                l.selection.iter().any(|r| match (spec.id, l.dataset.features.geometry(*r)) {
+                    ("edit.rotate" | "edit.scale", g) => !matches!(g, None | Some(rustgis_data::Geometry::Point(_))),
+                    ("edit.flip", g) => matches!(g, Some(rustgis_data::Geometry::Line(_))),
+                    _ => true,
+                })
+            };
+            let edited = || self.map().layers.iter().filter(|l| !l.is_raster() && changes(l));
+            // Else the largest, so the memory an edit needs isn't measured by a small one.
+            let target = edited().find(|l| l.is_streamed()).or_else(|| edited().max_by_key(|l| l.dataset.features.len()));
             return Ok(target.map(|l| l.id));
         }
         if spec.mutates && edits_features(spec.id) {
@@ -3573,13 +3592,13 @@ impl Session {
         if let Some(why) = blocked {
             return Err(self.condition_error(spec, params, why));
         }
-        let target = self.edit_preflight_target(spec, params, named, active, table)?;
+        // The layer active as the command runs: a named one, for the step.
+        let runs_on = if matches!(params.get("layer"), Some(Value::String(_) | Value::Number(_))) { named.or(active) } else { active };
+        let target = self.edit_preflight_target(spec, params, named, runs_on, table)?;
         if let Some(error) = self.streamed_edit(spec.id, spec.mutates, spec.label, target) {
             return Err(error);
         }
-        if matches!(params.get("layer"), Some(Value::String(_) | Value::Number(_))) {
-            self.active_layer = named.or(active);
-        }
+        self.active_layer = runs_on;
         Ok(())
     }
 
