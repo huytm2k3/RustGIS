@@ -59,7 +59,11 @@ fn an_export_in_chunks_says_the_side_of_the_rings_it_writes() {
             .into_iter()
             .enumerate()
     {
-        for (ext, crs) in [("gpkg", None), ("geojson", None), ("gpkg", Some("EPSG:3413"))] {
+        for (ext, crs) in [("gpkg", None), ("geojson", None), ("gpkg", Some("EPSG:3413")), ("shp", None), ("shp", Some("EPSG:3413"))] {
+            // A Shapefile with no features isn't written.
+            if ext == "shp" && query == "$id < 0" {
+                continue;
+            }
             let mut s = Session::new(Project::default());
             let id = s.map_mut().add_dataset(polygons("caps", &[ring], left));
             s.map_mut().layer_mut(id).unwrap().definition_query = Some(query.into());

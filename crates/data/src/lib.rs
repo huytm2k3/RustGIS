@@ -2424,13 +2424,6 @@ fn ring_side_stop(scan: &mut RingSideScan, rule: RingSideRule, changing: usize, 
     scan.stop = Some(why);
 }
 
-/// What an export in `crs` says of layers whose source says their polygons lie on the left of
-/// their rings ([`Dataset::polygon_on_left`]), which no file RustGIS writes keeps: their rings
-/// that loop around a pole, read back as their smaller side. Empty where that changes no ring
-/// written and nothing was left unchecked. A scan stopped by Cancel or a ring buffer it can't
-/// allocate says what it had counted, or, without a loss code, that there may be some: some
-/// exports ask for this once their file is written, and finish all the same. A layer whose system
-/// can't be converted at all can't be checked either, and is said to maybe change too.
 /// The rings an export written a chunk at a time changes the side of, counted as the chunks pass,
 /// as [`export_notes`] counts them for a layer held whole.
 pub(crate) struct RingSideCount {
@@ -2531,6 +2524,13 @@ fn ring_side_loss_note(
     Some(loss::Note::loss(loss::LossCode::DroppedRingSide, text))
 }
 
+/// What an export in `crs` says of layers whose source says their polygons lie on the left of
+/// their rings ([`Dataset::polygon_on_left`]), which no file RustGIS writes keeps: their rings
+/// that loop around a pole, read back as their smaller side. Empty where that changes no ring
+/// written and nothing was left unchecked. A scan stopped by Cancel or a ring buffer it can't
+/// allocate says what it had counted, or, without a loss code, that there may be some: some
+/// exports ask for this once their file is written, and finish all the same. A layer whose system
+/// can't be converted at all can't be checked either, and is said to maybe change too.
 fn ring_side_note<'a>(layers: impl Iterator<Item = &'a Dataset>, target: &str, crs: raster::Crs) -> loss::Notes {
     // Vertices between looks at Cancel; a ring counts as 4096 more, so small rings add up too.
     const PACE: usize = 1 << 22;
