@@ -14087,6 +14087,36 @@ fn a_script_simulates_in_a_layer_a_tool_before_it_updated() {
     assert_eq!(points, 9, "a thousandth of the parcel's 8,700 km² or so");
 }
 
+/// A script that updates a layer held in Web Mercator and then reads it takes what was made ahead:
+/// the copy's layer and this one each convert the tool's rows, into rows that are equal, not shared.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_script_reads_ahead_a_layer_a_tool_before_it_updated() {
+    use rustgis_analysis::control::Control;
+    use rustgis_data::raster::Crs::WebMercator;
+    use rustgis_data::{Dataset, Geometry, GeometryType};
+    use rustgis_geom::Coord;
+    for (command, params) in [
+        ("analysis.route", json!({"layer": "Roads", "from": [10.0, 45.0], "to": [10.1, 45.1], "name": "Path"})),
+        ("data.similar", json!({"layer": "Roads", "row": 0, "count": 1})),
+        ("topology.validate", json!({})),
+    ] {
+        let mut s = Session::new(Project::default());
+        let mut ds = Dataset::new("Roads", GeometryType::Polyline, vec![]);
+        for x in [10.0, 11.0] {
+            ds.push(Some(Geometry::Line(vec![vec![Coord::new(x, 45.0), Coord::new(x + 0.1, 45.1)]])), vec![]);
+        }
+        ds.hold_as(WebMercator, Some(WebMercator)).unwrap();
+        crate::cmd::layer::add_dataset(&mut s, ds);
+        s.run("topology.rules", &json!({"add": {"rule": "mustNotHaveDangles", "layer": "Roads"}})).unwrap();
+        let script = format!("gp.run {}\n{command} {params}", json!({"tool": "calculateGeometry", "params": {"input": "Roads"}}));
+        let read = crate::cmd::reads::read_ahead(&mut s, "script.run", &json!({"script": script})).unwrap();
+        let read = std::thread::spawn(move || read.run(&Control::new())).join().unwrap().unwrap();
+        let landed = crate::cmd::reads::read_land(&mut s, read);
+        assert!(landed.is_ok(), "{command}: {landed:?}");
+    }
+}
+
 /// #4714: Check Fit and Compare All are made ahead on a thread, as the Georeference pane's Apply is: what
 /// lands is what the command answers here, a Cancel stops it, and a wrong request is refused as it starts.
 #[cfg(not(target_arch = "wasm32"))]

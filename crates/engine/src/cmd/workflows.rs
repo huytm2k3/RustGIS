@@ -5134,7 +5134,10 @@ impl RouteInput {
             && layer_identity
             && self.source_name == now.source_name
             && self.out_name == now.out_name
-            && self.data.features.shares(&now.data.features)
+            // By value: a script's copy and this map each convert an update made in
+            // longitude/latitude to the layer's own system, into rows of their own. Rows that are
+            // shared aren't compared at all, and a changed row ends the comparison.
+            && self.data.features == now.data.features
             && self.data.fields == now.data.fields
             && self.data.coord_crs() == now.data.coord_crs()
             && self.data.crs == now.data.crs

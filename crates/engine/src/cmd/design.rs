@@ -3635,10 +3635,12 @@ fn topology_checks(s: &Session) -> Vec<TopologyInput> {
     inputs
 }
 
-/// Whether two raw inputs have the same shared rows, schema, geometry kind and coordinate
-/// system. No row traversal or coordinate conversion is needed on the window thread.
+/// Whether two raw inputs have the same rows, schema, geometry kind and coordinate system. Rows
+/// are compared by value, as a script's copy and this map each convert an update made in
+/// longitude/latitude to the layer's own system, into rows of their own; shared rows aren't
+/// visited. No coordinate conversion is needed on the window thread.
 fn same_data(a: &rustgis_data::Dataset, b: &rustgis_data::Dataset) -> bool {
-    a.features.shares(&b.features) && a.fields == b.fields && a.geometry_type == b.geometry_type && a.coord_crs() == b.coord_crs()
+    a.features == b.features && a.fields == b.fields && a.geometry_type == b.geometry_type && a.coord_crs() == b.coord_crs()
 }
 
 /// Whether the captured rules and metadata still match. A changed query is stale even when it

@@ -88,9 +88,11 @@ impl Input {
         })
     }
 
-    /// Refuses data/reference/filter changes while work ran. Comparing row allocations avoids
-    /// copying or visiting features on the window thread. Only replay-created output layers
-    /// may bridge worker/live instance ids; all captured rows and metadata still have to match.
+    /// Refuses data/reference/filter changes while work ran. Rows are compared by value, as a
+    /// script's copy and this map each convert an update made in longitude/latitude to the layer's
+    /// own system, into rows of their own; shared rows aren't visited. Only replay-created output
+    /// layers may bridge worker/live instance ids; all captured rows and metadata still have to
+    /// match.
     fn same(&self, now: &Self, s: &Session) -> bool {
         let layer_identity = self.target.id == now.target.id && self.instance == now.instance;
         #[cfg(not(target_arch = "wasm32"))]
@@ -110,7 +112,7 @@ impl Input {
             && map_identity
             && layer_identity
             && self.name == now.name
-            && self.data.features.shares(&now.data.features)
+            && self.data.features == now.data.features
             && self.data.fields == now.data.fields
             && self.data.coord_crs() == now.data.coord_crs()
             && self.visibility == now.visibility
