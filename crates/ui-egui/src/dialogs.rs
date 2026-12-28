@@ -1753,7 +1753,9 @@ fn export_data(app: &mut RustGisApp, ui: &mut egui::Ui, table: bool) -> bool {
             if !matches!(app.dialogs.gpkg_mode, "" | "newFile") {
                 // Export Table's first row is already labelled "Table".
                 let table_label = ui.label(if table { tl!("Table name") } else { tl!("Table") });
-                ui.add(egui::TextEdit::singleline(&mut app.dialogs.text).desired_width(220.0)).labelled_by(table_label.id);
+                let name = ui.add(egui::TextEdit::singleline(&mut app.dialogs.text).desired_width(220.0)).labelled_by(table_label.id);
+                // The dialog's box, so a refused export gives it the focus back, not the button.
+                focus_dialog_box(app, ui, name.id);
                 ui.end_row();
             }
         }
@@ -3767,7 +3769,12 @@ fn buttons_with_enter(
         let submit = ui.add_enabled_ui(enabled, |ui| crate::widgets::dialog_button(ui, tl!(ok), Some(t.accent), vec2(84.0, 28.0))).inner;
         // These open with no box to type in: their button takes the focus, or Backspace and
         // Delete would remove the layer picked in the list behind (#6053).
-        if enabled && app.dialogs.open.is_some_and(|which| NO_BOX.contains(&which)) {
+        // Not one of them while it shows a box (Export's table name in an existing GeoPackage).
+        let export_table_name = matches!(app.dialogs.open, Some("exportLayer" | "exportTable"))
+            && app.services.download.is_none()
+            && app.dialogs.mode == "gpkg"
+            && !matches!(app.dialogs.gpkg_mode, "" | "newFile");
+        if enabled && !export_table_name && app.dialogs.open.is_some_and(|which| NO_BOX.contains(&which)) {
             focus_dialog_box(app, ui, submit.id);
         }
         if enabled && (submit.clicked() || enter) {

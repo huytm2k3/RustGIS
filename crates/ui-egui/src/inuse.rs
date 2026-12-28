@@ -579,6 +579,19 @@ mod tests {
         assert!(h.state().dialogs.error.is_some(), "Enter ran the export");
         key(&mut h, Key::Delete);
         assert_eq!((h.state().dialogs.open, layer_names(&h)), (Some("exportLayer"), left));
+        // Into a table of an existing GeoPackage there is a box: a refused export leaves it the
+        // focus, to correct the name in.
+        h.state_mut().dialogs.mode = "gpkg";
+        h.state_mut().dialogs.gpkg_mode = "addTable";
+        h.run_steps(3);
+        h.get_by_role_and_label(egui::accesskit::Role::TextInput, "Table").click();
+        h.run_steps(2);
+        key(&mut h, Key::Enter);
+        assert!(h.state().dialogs.error.is_some());
+        let typed = h.state().dialogs.text.clone();
+        h.event(Event::Text("x".into()));
+        h.run_steps(2);
+        assert_ne!(h.state().dialogs.text, typed, "typing goes on in the table name");
     }
 
     /// Features selected, then a layer clicked in the list: Delete (and Backspace) removes that
