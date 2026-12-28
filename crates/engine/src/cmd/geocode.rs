@@ -271,6 +271,16 @@ fn geocode(s: &mut Session, p: &Value) -> CmdResult {
         return Err("none of the addresses was found".into());
     }
     let new = super::layer::add_dataset(s, ds);
+    // With answers given, nothing was asked here to say why a row has none.
+    if failed > 0 && p.get("places").is_some() {
+        s.notify(
+            format!(
+                "{failed} of {} rows have no answer for their address (its lookup failed, or the address changed after it was sent); they are in the table without a point, as \"failed\": run again for them",
+                rows.len()
+            ),
+            true,
+        );
+    }
     if unmatched > 0 {
         s.notify(format!("{unmatched} of {} rows weren't found; they are in the table without a point", rows.len()), false);
     }
