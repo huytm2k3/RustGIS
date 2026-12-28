@@ -199,6 +199,8 @@ pub fn poll(app: &mut RustGisApp, ctx: &egui::Context) {
     // falling back from it would only have the next answer dropped.
     if (r.is_ok() || matches!(asked, Asked::Trace { .. })) && (on.project_replaced(app) || on.other_map(app)) {
         let left = tl!("The project or map changed while the NLDI answered: nothing was added. Ask again on the map you want it on.");
+        // Nor is a fallback's "flowline shown" true any more.
+        app.ui.nldi.info = None;
         app.ui.nldi.error = Some(left.to_string());
         app.session.notify(left, true);
         return;
@@ -463,6 +465,8 @@ mod tests {
         .to_string();
         for change in [None, Some("project"), Some("map")] {
             let mut app = RustGisApp::with_sample();
+            // As a failed flowtrace leaves it while its fallback is asked.
+            app.ui.nldi.info = Some("shown".into());
             let slot: Answer = Slot::default();
             *slot.lock().unwrap() = Some(Ok(line.clone().into_bytes()));
             app.ui.nldi.waiting = Some((Asked::Line { lon: -100.0, lat: 40.0, snapped: None }, AskedIn::now(&app), slot));
@@ -479,6 +483,7 @@ mod tests {
             let added = usize::from(change.is_none());
             assert_eq!(app.session.map().layers.len(), layers + added, "{change:?}: {:?}", app.ui.nldi.error);
             assert_eq!(app.ui.nldi.error.is_some(), change.is_some(), "{change:?}: {:?}", app.ui.nldi.error);
+            assert_eq!(app.ui.nldi.info.is_some(), change.is_none(), "{change:?}");
         }
     }
 
