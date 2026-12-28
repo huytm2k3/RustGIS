@@ -3730,6 +3730,9 @@ pub(crate) fn text_box(text: &mut String) -> egui::TextEdit<'_> {
     egui::TextEdit::multiline(text).return_key(new_line)
 }
 
+/// The dialogs whose OK button takes the focus as they open, as they have no box for it.
+const NO_BOX: [&str; 6] = ["exportLayer", "exportTable", "pgSave", "pgDiscard", "gpkgSave", "gpkgDiscard"];
+
 /// OK/Cancel row; returns true when the dialog should close.
 pub(crate) fn buttons(app: &mut RustGisApp, ui: &mut egui::Ui, ok: &str, f: impl FnOnce(&mut RustGisApp) -> Result<(), String>) -> bool {
     buttons_enabled(app, ui, ok, true, f)
@@ -3762,9 +3765,9 @@ fn buttons_with_enter(
     ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
         let t = Tokens::get(ui.ctx());
         let submit = ui.add_enabled_ui(enabled, |ui| crate::widgets::dialog_button(ui, tl!(ok), Some(t.accent), vec2(84.0, 28.0))).inner;
-        // Export Features and Export Table open with no box to type in: their button takes the
-        // focus, or Backspace and Delete would remove the layer picked in the list behind (#6053).
-        if enabled && matches!(app.dialogs.open, Some("exportLayer" | "exportTable")) {
+        // These open with no box to type in: their button takes the focus, or Backspace and
+        // Delete would remove the layer picked in the list behind (#6053).
+        if enabled && app.dialogs.open.is_some_and(|which| NO_BOX.contains(&which)) {
             focus_dialog_box(app, ui, submit.id);
         }
         if enabled && (submit.clicked() || enter) {
