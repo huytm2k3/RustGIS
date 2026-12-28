@@ -3762,6 +3762,11 @@ fn buttons_with_enter(
     ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
         let t = Tokens::get(ui.ctx());
         let submit = ui.add_enabled_ui(enabled, |ui| crate::widgets::dialog_button(ui, tl!(ok), Some(t.accent), vec2(84.0, 28.0))).inner;
+        // Export Features and Export Table open with no box to type in: their button takes the
+        // focus, or Backspace and Delete would remove the layer picked in the list behind (#6053).
+        if enabled && matches!(app.dialogs.open, Some("exportLayer" | "exportTable")) {
+            focus_dialog_box(app, ui, submit.id);
+        }
         if enabled && (submit.clicked() || enter) {
             match f(app) {
                 Ok(()) => close = true,

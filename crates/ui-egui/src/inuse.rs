@@ -534,6 +534,30 @@ mod tests {
         assert_eq!(take_keys(h.state(), Some(Pane::Layout), &mut window_keys, |_| true).first().map(|k| k.pane), Some(Pane::Layout));
     }
 
+    /// Export Features and Export Table open with their button focused, so Backspace and Delete
+    /// aren't the layer list's behind them (#6053). Enter then runs the dialog as before.
+    #[test]
+    fn export_features_takes_the_keys_from_the_layer_list() {
+        let mut app = RustGisApp::with_sample();
+        app.session.project.add_table(rustgis_data::Dataset::new("T", rustgis_data::GeometryType::None, vec![]));
+        let mut h = window(app);
+        let before = layer_names(&h);
+        for dialog in ["ui.exportLayer", "ui.exportTable"] {
+            for delete in [Key::Delete, Key::Backspace] {
+                h.get_by_label("Cities").click();
+                h.run_steps(2);
+                assert_eq!(pane(h.state()), Pane::Layers);
+                h.state_mut().run(dialog, json!({})).unwrap();
+                h.run_steps(3);
+                assert!(h.state().dialogs.open.is_some(), "{dialog}");
+                key(&mut h, delete);
+                assert_eq!(layer_names(&h), before, "{dialog}, {delete:?}");
+                key(&mut h, Key::Escape);
+                assert_eq!(h.state().dialogs.open, None, "{dialog}: Escape still cancels");
+            }
+        }
+    }
+
     /// Features selected, then a layer clicked in the list: Delete (and Backspace) removes that
     /// layer in one Undo step and leaves the features. Once the map is scrolled, Delete is for the
     /// features again (#2945).
