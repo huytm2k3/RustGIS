@@ -2751,8 +2751,10 @@ pub fn about(app: &mut RustGisApp, ctx: &egui::Context) {
             .pivot(Align2::CENTER_CENTER)
             .default_pos(ctx.content_rect().center())
             .show(ctx, |ui| {
-                // No taller than the screen, so that the title and × stay within reach.
-                let most = (ctx.content_rect().height() - 80.0).max(80.0);
+                // The title bar and frame, kept on screen with × so that the list scrolls in what
+                // is left. A screen under twice this is too short for any window.
+                const AROUND: f32 = 80.0;
+                let most = (ctx.content_rect().height() - AROUND).max(AROUND);
                 egui::ScrollArea::vertical().max_height(most).min_scrolled_height(most).show(ui, |ui| {
                     let mac = ctx.os().is_mac();
                     egui::Grid::new("keys").striped(true).spacing(vec2(24.0, 6.0)).show(ui, |ui| {
@@ -3175,8 +3177,6 @@ pub fn notices(app: &mut RustGisApp, ctx: &egui::Context) {
 
 #[cfg(test)]
 mod tests {
-    /// Ctrl+A is a standalone table's while its table is the pane in use, a layout open or not;
-    /// elsewhere a layout still leaves the key alone, and so does typing.
     /// The Keyboard Shortcuts window stays inside a short screen, its title within reach, and its
     /// list scrolls to the last row (#6157). A tall screen shows the whole list at once.
     #[test]
@@ -3208,6 +3208,8 @@ mod tests {
         }
     }
 
+    /// Ctrl+A is a standalone table's while its table is the pane in use, a layout open or not;
+    /// elsewhere a layout still leaves the key alone, and so does typing.
     #[test]
     fn select_all_reaches_a_standalone_table_while_a_layout_is_open() {
         use crate::inuse::Pane;
