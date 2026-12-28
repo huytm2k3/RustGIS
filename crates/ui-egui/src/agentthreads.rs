@@ -1174,7 +1174,7 @@ pub(crate) fn show_pane(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens) -> bool {
     egui::Panel::bottom("agent_chat_composer").frame(frame.fill(t.pane)).show(ui, |ui| {
         let id = ui.make_persistent_id("agent_chat_message");
         if !busy && !changing && ui.memory(|m| m.has_focus(id)) {
-            send = ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Enter));
+            send = ui.input_mut(crate::take_send_key);
         }
         egui::ScrollArea::vertical().max_height(68.0).show(ui, |ui| {
             ui.add(
