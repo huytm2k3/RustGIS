@@ -1018,5 +1018,8 @@ fn a_web_page_is_known_past_its_prolog() {
     // A long prolog is still looked past; one longer than any page's is left to the grid's reader.
     let after = |comment: usize| format!("<!--{}-->{page}", " ".repeat(comment));
     assert!(is_html_page(after(1 << 17).as_bytes()));
+    let long = std::iter::once(0xFEFF).chain(after(1 << 17).encode_utf16()).collect::<Vec<u16>>();
+    assert!(is_html_page(&long.iter().flat_map(|u| u.to_le_bytes()).collect::<Vec<_>>()));
+    assert!(is_html_page(&long.iter().flat_map(|u| u.to_be_bytes()).collect::<Vec<_>>()));
     assert!(!is_html_page(after(1 << 20).as_bytes()));
 }
