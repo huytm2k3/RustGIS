@@ -19470,6 +19470,9 @@ fn cut_and_move_are_judged_by_the_layers_they_edit() {
     let r = s.run("layer.addData", &json!({"path": path.display().to_string(), "stream": true})).unwrap();
     let streamed = r["layer"].as_u64().unwrap() as u32;
     s.map_mut().editing.settings.enabled = true;
+    // Its rows, as the map reads them.
+    let v = view_of(&mut s, rustgis_geom::Extent::new(-180.0, -80.0, 180.0, 80.0));
+    crate::render::render_png(s.map_mut(), &v).unwrap();
     s.active_layer = Some(streamed);
     s.map_mut().layer_mut(other).unwrap().selection = vec![0];
     for (id, p) in [("edit.move", json!({"dx": 10, "dy": 0})), ("edit.cut", Value::Null)] {

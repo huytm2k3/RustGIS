@@ -3555,17 +3555,8 @@ impl Session {
                 | "edit.cutPolygon"
                 | "edit.reshape"
         ) {
-            // Rotate and Scale leave points as they are, and Flip changes only lines.
-            let changes = |l: &rustgis_map::Layer| {
-                l.selection.iter().any(|r| match (spec.id, l.dataset.features.geometry(*r)) {
-                    ("edit.rotate" | "edit.scale", g) => !matches!(g, None | Some(rustgis_data::Geometry::Point(_))),
-                    ("edit.flip", g) => matches!(g, Some(rustgis_data::Geometry::Line(_))),
-                    _ => true,
-                })
-            };
-            let edited = || self.map().layers.iter().filter(|l| !l.is_raster() && changes(l));
-            // Else the largest, so the memory an edit needs isn't measured by a small one.
-            let target = edited().find(|l| l.is_streamed()).or_else(|| edited().max_by_key(|l| l.dataset.features.len()));
+            let edited = || Self::selection_edited(self.map(), spec.id);
+            let target = edited().find(|l| l.is_streamed()).or_else(|| edited().next());
             return Ok(target.map(|l| l.id));
         }
         if spec.mutates && edits_features(spec.id) {
@@ -3649,6 +3640,21 @@ impl Session {
         self.table_index(params).ok().and_then(|i| self.project.tables.get(i)).map(|t| t.id)
     }
 
+    /// The layers whose selection command `id`, one that edits every layer's, changes: Rotate and
+    /// Scale leave points as they are, and Flip changes only lines.
+    fn selection_edited<'a>(map: &'a rustgis_map::Map, id: &'a str) -> impl Iterator<Item = &'a rustgis_map::Layer> {
+        map.layers.iter().filter(move |l| {
+            !l.is_raster()
+                && l.selection.iter().any(|r| match (id, l.dataset.features.geometry(*r)) {
+                    ("edit.rotate" | "edit.scale", g) => !matches!(g, None | Some(rustgis_data::Geometry::Point(_))),
+                    ("edit.flip", g) => matches!(g, Some(rustgis_data::Geometry::Line(_))),
+                    // A row without a geometry has nowhere to move from.
+                    ("edit.move", g) => g.is_some(),
+                    _ => true,
+                })
+        })
+    }
+
     /// Why a command can't run on `layer`: it edits features, and the layer is read in place from
     /// its file, whose next read would lose the edit.
     pub(crate) fn streamed_edit(&self, id: &str, mutates: bool, label: &str, layer: Option<u32>) -> Option<String> {
@@ -3669,8 +3675,8 @@ impl Session {
     /// A command run by another (a script's, a task's step) isn't checked: its history belongs to
     /// the command running it, which may still roll back. A table edit the desktop runs in the
     /// background is checked when its work starts ([`cmd::reads::ReadAhead::refresh_table_input`]).
-    /// An edit of several layers is measured by the one it names (except Delete, which sums every
-    /// selected layer), and memory outside the project
+    /// An edit of several layers is measured by the one it names (except Delete, Move, Rotate, Scale
+    /// and Flip, which sum the layers they change), and memory outside the project
     /// (results, caches, the clipboard) is left to the quarter [`rustgis_data::memory::usable`]
     /// keeps free.
     pub(crate) fn room_for_edit(
@@ -3690,12 +3696,14 @@ impl Session {
         {
             return Ok(None);
         }
-        let (name, full_copy, why, prepared_column_bytes) = if id == "edit.delete" && table.is_none() {
+        // These change several layers at once, and copy the rows of each.
+        let several = matches!(id, "edit.delete" | "edit.move" | "edit.rotate" | "edit.scale" | "edit.flip");
+        let (name, full_copy, why, prepared_column_bytes) = if several && table.is_none() {
             let mut full_copy: u64 = 0;
             let mut count = 0usize;
             let mut name = String::new();
-            for l in &self.project.map().layers {
-                if l.selection.is_empty() || l.is_streamed() {
+            for l in Self::selection_edited(self.project.map(), id) {
+                if l.is_streamed() {
                     continue;
                 }
                 full_copy = full_copy.saturating_add(self.undo_memory.rows_bytes(&l.dataset.features));
