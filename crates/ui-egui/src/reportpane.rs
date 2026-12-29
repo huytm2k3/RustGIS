@@ -43,6 +43,8 @@ pub struct ReportState {
     /// The project and report clause `where_clause` was last filled from: it is filled again only
     /// when these change, so that a clause the report refused stays to be corrected.
     where_from: (u64, String, String),
+    /// The same for `title`.
+    title_from: (u64, String, String),
 }
 
 fn heading(ui: &mut Ui, text: &str) {
@@ -115,11 +117,13 @@ pub fn report(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens) {
     // Text being typed lives in the pane's state (rebuilt each frame it would lose keystrokes);
     // it's saved when the field loses focus and follows the report otherwise.
     let where_from = (app.session.opened, r.name.clone(), r.where_clause.clone());
+    let title_from = (app.session.opened, r.name.clone(), r.title.clone());
     if app.reports.editing != Some(i) {
         app.reports.editing = Some(i);
         app.reports.title = r.title.clone();
         app.reports.where_clause = r.where_clause.clone();
         app.reports.where_from = where_from.clone();
+        app.reports.title_from = title_from.clone();
     }
     ui.horizontal(|ui| {
         let input_label = ui.label(tl!("Title"));
@@ -130,8 +134,9 @@ pub fn report(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens) {
                 let title = app.reports.title.clone();
                 run(app, "report.update", json!({"report": i, "title": title}));
             }
-        } else if !resp.has_focus() {
+        } else if !resp.has_focus() && app.reports.title_from != title_from {
             app.reports.title = r.title.clone();
+            app.reports.title_from = title_from;
         }
     });
     ui.horizontal(|ui| {
@@ -694,11 +699,42 @@ mod tests {
         h.state_mut().run("report.update", json!({"report": 0, "where": "pop_max > 5"})).unwrap();
         h.run();
         assert_eq!(h.state().reports.where_clause, "pop_max > 5");
-        // Refused again, then another project is opened, whose report reads the same.
+        // The box holds a refused clause again; then another project is opened, whose report reads the same.
         h.state_mut().reports.where_clause = typed.into();
         h.state_mut().session.opened += 1;
         h.run();
         assert_eq!(h.state().reports.where_clause, "pop_max > 5");
+    }
+
+    #[test]
+    fn a_refused_title_stays_in_the_box() {
+        use egui::accesskit::Role;
+        use egui_kittest::kittest::Queryable;
+        let mut app = RustGisApp::with_sample();
+        app.run("report.new", json!({"layer": "Cities"})).unwrap();
+        let saved = app.session.project.reports[0].title.clone();
+        let mut h = egui_kittest::Harness::builder().with_size(egui::vec2(520.0, 900.0)).allow_missing_glyphs().build_ui_state(
+            |ui, app: &mut RustGisApp| {
+                let t = Tokens::get(ui.ctx());
+                report(app, ui, &t);
+            },
+            app,
+        );
+        h.run();
+        h.get_by_role_and_label(Role::TextInput, "Title").click();
+        h.run();
+        h.event(egui::Event::Text("x".repeat(501)));
+        h.run();
+        let typed = h.state().reports.title.clone();
+        h.get_by_role_and_label(Role::TextInput, "Where").click();
+        h.run();
+        h.run();
+        assert!(h.state().reports.message.as_ref().is_some_and(|(_, error)| *error), "refused, and said");
+        assert_eq!(h.state().session.project.reports[0].title, saved);
+        assert_eq!(h.state().reports.title, typed);
+        h.state_mut().run("report.update", json!({"report": 0, "title": "Big cities"})).unwrap();
+        h.run();
+        assert_eq!(h.state().reports.title, "Big cities");
     }
 
     /// The pane alone, on a report of Cities, its preview drawn off the frame; the first drawing
