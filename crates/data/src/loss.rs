@@ -375,7 +375,7 @@ loss_codes! {
         "dropped.tile-source-layers",
         Dropped,
         "Source layer names that a vector tile service listed were left out of its tile layer: those past the first 64, and blank ones, ones past 200 bytes or ones with control characters. Where the layer keeps names, the source layers left out are not drawn.",
-        "Draw the others with styleLayers, or add the service again as another tile layer and set its layers to them with map.setTiles.",
+        "Set the tile layer's styleLayers with map.setTiles, with a style layer for each source layer to draw, those it kept included, as styleLayers replaces its layers.",
     ),
     DroppedSymbolLayers => (
         "dropped.symbol-layers",

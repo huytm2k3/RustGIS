@@ -30,7 +30,7 @@ Source layer names that a vector tile service listed were left out of its tile l
 
 **Where you see it:** adding a vector tile layer of an OGC API service with service.add.
 
-**What to do:** Draw the others with styleLayers, or add the service again as another tile layer and set its layers to them with map.setTiles.
+**What to do:** Set the tile layer's styleLayers with map.setTiles, with a style layer for each source layer to draw, those it kept included, as styleLayers replaces its layers.
 
 ### `dropped.ring` { #dropped.ring }
 

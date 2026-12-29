@@ -195,10 +195,13 @@ fn ogc_dataset_shared_tilesets_do_not_use_an_item_typed_for_the_other_kind() {
 /// out, and adds the rest.
 #[test]
 fn ogc_dataset_add_says_the_source_layer_names_a_tile_layer_cannot_keep() {
-    for (count, odd, left) in [(70, None, 6), (3, Some("é".repeat(101)), 1), (64, None, 0)] {
+    // The one a layer can't keep goes first, so that it takes no place among the 64.
+    for (count, odd, left) in [(70, None, 6), (64, Some("é".repeat(101)), 1), (64, None, 0)] {
         let landing = json!({"links":[{"rel":"tilesets-vector","href":"/tiles"}]});
         let mut layers: Vec<Value> = (0..count).map(|i| json!({"id":format!("layer{i:02}")})).collect();
-        layers.extend(odd.map(|id| json!({"id":id})));
+        if let Some(id) = odd {
+            layers.insert(0, json!({"id":id}));
+        }
         let total = layers.len();
         let item = json!({"rel":"item","type":"application/vnd.mapbox-vector-tile","href":"/tile/{tileMatrix}/{tileRow}/{tileCol}"});
         let list = json!({"tilesets":[{"tileMatrixSetId":"WebMercatorQuad","vector_layers":layers,"links":[item]}]});
@@ -212,7 +215,8 @@ fn ogc_dataset_add_says_the_source_layer_names_a_tile_layer_cannot_keep() {
                 }),
             )
             .unwrap();
-        assert_eq!(session.map().tiles[0].layers.len(), total - left);
+        let kept: Vec<String> = (0..total - left).map(|i| format!("layer{i:02}")).collect();
+        assert_eq!(session.map().tiles[0].layers, kept);
         let said: Vec<_> = session
             .diagnostics
             .records()
