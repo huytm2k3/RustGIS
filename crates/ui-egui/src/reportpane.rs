@@ -72,7 +72,9 @@ fn run(app: &mut RustGisApp, id: &str, p: Value) -> Option<Value> {
 
 /// Sends a box's text to the report. A refusal is kept with its box rather than at the top of the
 /// pane, where the next command that works would clear it.
-fn save(app: &mut RustGisApp, p: Value, typed: String) -> Option<(String, String)> {
+fn save(app: &mut RustGisApp, ui: &Ui, p: Value, typed: String) -> Option<(String, String)> {
+    // The refusal is drawn from the next frame on (see `report`).
+    ui.ctx().request_repaint();
     let refused = app.run("report.update", p).err();
     app.reports.message = None;
     refused.map(|why| (typed, why))
@@ -153,6 +155,9 @@ pub fn report(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens) {
         app.reports.title_refused = None;
         app.reports.where_refused = None;
     }
+    // As they were before this frame: drawn in the frame Tab leaves the box, the refusal's own
+    // controls would take the focus meant for the next box.
+    let (title_refused, where_refused) = (app.reports.title_refused.clone(), app.reports.where_refused.clone());
     ui.horizontal(|ui| {
         let input_label = ui.label(tl!("Title"));
         let resp =
@@ -160,7 +165,7 @@ pub fn report(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens) {
         if resp.lost_focus() {
             if app.reports.title != r.title {
                 let title = app.reports.title.clone();
-                app.reports.title_refused = save(app, json!({"report": i, "title": title}), title);
+                app.reports.title_refused = save(app, ui, json!({"report": i, "title": title}), title);
             }
         } else if !resp.has_focus() && app.reports.title_from != title_from {
             app.reports.title = r.title.clone();
@@ -168,7 +173,7 @@ pub fn report(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens) {
             app.reports.title_refused = None;
         }
     });
-    refusal(ui, &app.reports.title, &r.title, &app.reports.title_refused);
+    refusal(ui, &app.reports.title, &r.title, &title_refused);
     ui.horizontal(|ui| {
         let input_label = ui.label(tl!("Where"));
         // Suggestions from the fields of the layer reported on (#1240).
@@ -181,7 +186,7 @@ pub fn report(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens) {
         if resp.lost_focus() {
             if app.reports.where_clause != r.where_clause {
                 let w = app.reports.where_clause.clone();
-                app.reports.where_refused = save(app, json!({"report": i, "where": w}), w);
+                app.reports.where_refused = save(app, ui, json!({"report": i, "where": w}), w);
                 if app.reports.where_refused.is_none() {
                     // Shown as kept, though that may be the clause it had.
                     app.reports.where_from = None;
@@ -193,7 +198,7 @@ pub fn report(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens) {
             app.reports.where_refused = None;
         }
     });
-    refusal(ui, &app.reports.where_clause, &r.where_clause, &app.reports.where_refused);
+    refusal(ui, &app.reports.where_clause, &r.where_clause, &where_refused);
     let mut sel = r.selected_only;
     if ui.checkbox(&mut sel, tl!("Selected records only")).changed() {
         run(app, "report.update", json!({"report": i, "selectedOnly": sel}));
@@ -879,6 +884,38 @@ mod tests {
         h.state_mut().reports.where_clause = "pop_es > 5".into();
         h.run();
         assert!(h.query_by_label_contains(&clause).is_none(), "{clause}");
+    }
+
+    /// Tab from a refused box goes to the next box, not to the refusal that appears between them.
+    #[test]
+    fn tab_from_a_refused_box_reaches_the_next() {
+        use egui::accesskit::Role;
+        use egui_kittest::kittest::Queryable;
+        let mut app = RustGisApp::with_sample();
+        app.run("report.new", json!({"layer": "Cities"})).unwrap();
+        let mut h = egui_kittest::Harness::builder().with_size(egui::vec2(520.0, 900.0)).allow_missing_glyphs().build_ui_state(
+            |ui, app: &mut RustGisApp| {
+                let t = Tokens::get(ui.ctx());
+                report(app, ui, &t);
+            },
+            app,
+        );
+        h.run();
+        h.get_by_role_and_label(Role::TextInput, "Title").click();
+        h.run();
+        h.event(egui::Event::Text("x".repeat(501)));
+        h.run();
+        h.key_press(egui::Key::Tab);
+        h.run();
+        assert!(h.query_by_label("Technical details").is_some(), "refused, and said");
+        assert!(h.get_by_role_and_label(Role::TextInput, "Where").is_focused());
+        h.event(egui::Event::Text("pop_es > 5".into()));
+        h.run();
+        assert_eq!(h.state().reports.where_clause, "pop_es > 5");
+        h.key_press(egui::Key::Tab);
+        h.run();
+        assert_eq!(h.query_all_by_label("Technical details").count(), 2, "both refused, and said");
+        assert!(h.get_by_label("Selected records only").is_focused());
     }
 
     /// The pane alone, on a report of Cities, its preview drawn off the frame; the first drawing
