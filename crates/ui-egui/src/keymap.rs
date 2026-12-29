@@ -485,7 +485,9 @@ pub fn label(app: &RustGisApp, command: &str, params: &Value) -> String {
         return crate::i18n::fmt("Map Tool: {tool}", &[("tool", name)]);
     }
     if let Some(spec) = app.session.registry.get(command) {
-        return tl!(run_name(spec.id, spec.label)).to_string();
+        // A binding with parameters does what they say, not what the bare command does.
+        let bare = params.is_null() || params.as_object().is_some_and(serde_json::Map::is_empty);
+        return tl!(if bare { run_name(spec.id, spec.label) } else { spec.label }).to_string();
     }
     if let Some(c) = rustgis_engine::plugins::command(command) {
         return c.plugin.manifest.translate(app.lang().code(), &c.decl.label).to_string();

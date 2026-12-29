@@ -3622,6 +3622,7 @@ mod tests {
         let titles: Vec<_> = app.map.toasts.iter().filter_map(|toast| toast.title.as_deref()).collect();
         assert!(titles.contains(&"Couldn't run Projection."), "{titles:?}");
         assert_eq!(crate::keymap::label(&app, "map.projection", &json!({})), "Globe");
+        assert_eq!(crate::keymap::label(&app, "map.projection", &json!({"type": "robinson"})), "Projection");
 
         let mut h = egui_kittest::Harness::builder()
             .with_size(vec2(800.0, 600.0))
