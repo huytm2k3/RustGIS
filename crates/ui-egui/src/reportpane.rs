@@ -165,6 +165,7 @@ pub fn report(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens) {
         } else if !resp.has_focus() && app.reports.title_from != title_from {
             app.reports.title = r.title.clone();
             app.reports.title_from = title_from;
+            app.reports.title_refused = None;
         }
     });
     refusal(ui, &app.reports.title, &r.title, &app.reports.title_refused);
@@ -189,6 +190,7 @@ pub fn report(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens) {
         } else if !resp.has_focus() && app.reports.where_from != where_from {
             app.reports.where_clause = r.where_clause.clone();
             app.reports.where_from = where_from;
+            app.reports.where_refused = None;
         }
     });
     refusal(ui, &app.reports.where_clause, &r.where_clause, &app.reports.where_refused);
@@ -870,6 +872,13 @@ mod tests {
         h.state_mut().reports.where_clause = "pop_max > 5".into();
         h.run();
         assert!(h.query_by_label_contains(&clause).is_none());
+        // The box filled anew, for another layer: what was refused of the one before is forgotten,
+        // even once the same clause is typed again.
+        h.state_mut().run("report.update", json!({"report": 0, "layer": "Countries"})).unwrap();
+        h.run();
+        h.state_mut().reports.where_clause = "pop_es > 5".into();
+        h.run();
+        assert!(h.query_by_label_contains(&clause).is_none(), "{clause}");
     }
 
     /// The pane alone, on a report of Cities, its preview drawn off the frame; the first drawing
