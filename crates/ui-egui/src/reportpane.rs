@@ -42,9 +42,9 @@ pub struct ReportState {
     pub where_clause: String,
     /// The project and report clause `where_clause` was last filled from: it is filled again only
     /// when these change, so that a clause the report refused stays to be corrected.
-    where_from: (u64, String, String),
+    where_from: (u64, u64, String),
     /// The same for `title`.
-    title_from: (u64, String, String),
+    title_from: (u64, u64, String),
 }
 
 fn heading(ui: &mut Ui, text: &str) {
@@ -116,8 +116,8 @@ pub fn report(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens) {
     heading(ui, "Report");
     // Text being typed lives in the pane's state (rebuilt each frame it would lose keystrokes);
     // it's saved when the field loses focus and follows the report otherwise.
-    let where_from = (app.session.opened, r.name.clone(), r.where_clause.clone());
-    let title_from = (app.session.opened, r.name.clone(), r.title.clone());
+    let where_from = (app.session.opened, r.instance_id(), r.where_clause.clone());
+    let title_from = (app.session.opened, r.instance_id(), r.title.clone());
     if app.reports.editing != Some(i) {
         app.reports.editing = Some(i);
         app.reports.title = r.title.clone();
@@ -704,6 +704,14 @@ mod tests {
         h.state_mut().session.opened += 1;
         h.run();
         assert_eq!(h.state().reports.where_clause, "pop_max > 5");
+        // Another report takes its place, under the same name.
+        h.state_mut().run("report.update", json!({"report": 0, "where": ""})).unwrap();
+        h.run();
+        h.state_mut().reports.where_clause = typed.into();
+        h.state_mut().run("report.remove", json!({"report": 0})).unwrap();
+        h.state_mut().run("report.new", json!({"layer": "Cities"})).unwrap();
+        h.run();
+        assert_eq!(h.state().reports.where_clause, "");
     }
 
     #[test]
