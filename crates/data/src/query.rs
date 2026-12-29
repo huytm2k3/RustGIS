@@ -2071,10 +2071,11 @@ fn like_steps_chars<P: Copy + Into<char>>(t: &[char], p: &[P], left: &mut usize)
 pub fn counted_unit(e: &Expr) -> Option<&'static str> {
     let any = |es: &[Expr]| es.iter().find_map(counted_unit);
     match e {
-        Expr::Call(Func::Length, args) if matches!(args.as_slice(), [Expr::Lit(Value::Text(_))]) => {
-            let [Expr::Lit(Value::Text(text))] = args.as_slice() else { return None };
-            Measure::Length.units().iter().find(|unit| unit.0 == text.as_str()).map(|unit| unit.0)
-        }
+        // In any letter case, as `line_length` takes its unit.
+        Expr::Call(Func::Length, args) => match args.as_slice() {
+            [Expr::Lit(Value::Text(text))] => Measure::Length.units().iter().find(|u| u.0.eq_ignore_ascii_case(text)).map(|u| u.0),
+            _ => any(args),
+        },
         Expr::And(es) | Expr::Or(es) | Expr::Concat(es) | Expr::Call(_, es) => any(es),
         Expr::Not(e) | Expr::IsNullExpr { e, .. } => counted_unit(e),
         Expr::Compare(_, a, b) | Expr::LikeExpr { e: a, pattern: b, .. } => counted_unit(a).or_else(|| counted_unit(b)),

@@ -3152,8 +3152,10 @@ fn calculate_field(s: &mut Session, p: &Json) -> CmdResult {
 /// Says that a line layer's `length('km')` wrote a count of letters: the result is kept, as the
 /// expression language reads it (#6318).
 pub(super) fn say_counted_unit(s: &mut Session, unit: &str) {
-    let message = "length counts characters; line_length('{unit}') measures the line";
-    s.notify_text(NoticeText::format(message, [("unit", unit.to_string().into())]), false);
+    s.notify_text(
+        NoticeText::format("length counts characters; line_length('{unit}') measures the line", [("unit", unit.to_string().into())]),
+        false,
+    );
 }
 
 /// `calc` on `rows` of `ds`, each result as a `ty` field holds it: the rows' new values, and what
@@ -3500,6 +3502,8 @@ mod tests {
         let calculate = |layer: &str, expression: &str| json!({"layer": layer, "field": "v", "expression": expression});
         assert_eq!(said("edit.calculateField", calculate("Rivers", "length('km')")), hint("km"));
         assert_eq!(said("edit.calculateField", calculate("Rivers", "1 + length('mi') * 2")), hint("mi"));
+        assert_eq!(said("edit.calculateField", calculate("Rivers", "length('KM')")), hint("km"), "as line_length reads it");
+        assert_eq!(said("edit.calculateField", calculate("Rivers", "length('Mi')")), hint("mi"));
         for silent in ["line_length('km')", "length('Paris')", "length(v)", "'length(''km'')'"] {
             assert_eq!(said("edit.calculateField", calculate("Rivers", silent)), Vec::<String>::new(), "{silent}");
         }
