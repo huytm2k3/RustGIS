@@ -575,7 +575,8 @@ fn a_tools_layer_lists_its_fields_in_the_layers_order() {
         let sent = &job.request["layers"]["pts"];
         assert_eq!(sent["fields"], json!([{"name": "b", "type": "Integer"}, {"name": "a", "type": "Text"}]), "{id}");
         let (back, notes) = rustgis_data::io::read_geojson(&sent.to_string(), "back").unwrap();
-        assert_eq!((back.features.len(), format!("{notes:?}").contains("fields")), (1, false), "{id}: {notes:?}");
+        assert_eq!(back.features.len(), 1, "{id}");
+        assert!(notes.messages.is_empty(), "{id}: {notes:?}");
         crate::unload(id);
     }
 }
