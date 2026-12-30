@@ -1740,22 +1740,28 @@ impl Worked {
 
 /// Whether a trend or summary asked for with `p` is worked out on a read's thread: not one the app
 /// already worked out (`ran`).
+#[cfg(not(target_arch = "wasm32"))]
 fn works_ahead(p: &Value) -> bool {
     p.get("ran").is_none_or(Value::is_null)
 }
 
 /// Opens the login a STAC collection's cube sends, as its preparation would, before the accounts
 /// it is bound to are recorded. The other cubes' preparations send no web login.
+#[cfg(not(target_arch = "wasm32"))]
 fn open_login(s: &mut Session, p: &Value) -> Result<(), String> {
     if !works_ahead(p) {
         return Ok(());
     }
     let p = super::cube_catalog::with_entry(p)?;
-    if p.get("collection").is_some_and(|c| !c.is_null()) {
+    // The preparation's own choice (`layers` comes first); one it can't make is its to refuse.
+    if matches!(cube_choice(s, &p), Ok(CubeChoice::Collection)) {
         super::stac::open_login(s, &p)?;
     }
     Ok(())
 }
+
+#[cfg(target_arch = "wasm32")]
+use super::reads::no_open as open_login;
 
 #[cfg(not(target_arch = "wasm32"))]
 fn trend_ahead(s: &mut Session, p: &Value, _: super::reads::ReadContext) -> Result<super::reads::Preparation, String> {

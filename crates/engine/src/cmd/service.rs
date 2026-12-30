@@ -43,10 +43,14 @@ fn prepare_add(s: &mut Session, p: &Value, _: super::reads::ReadContext) -> Resu
 
 /// Opens the login the requests send, as their preparation would, before the accounts they are
 /// bound to are recorded.
+#[cfg(not(target_arch = "wasm32"))]
 fn open_login(s: &mut Session, p: &Value) -> Result<(), String> {
     let owned = without_token(p)?;
     crate::service_logins::request_params(s, owned.as_ref().unwrap_or(p)).map(drop)
 }
+
+#[cfg(target_arch = "wasm32")]
+use super::reads::no_open as open_login;
 
 pub fn commands() -> Vec<C> {
     let mut commands = vec![

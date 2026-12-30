@@ -88,6 +88,7 @@ fn open(s: &mut Session, p: &Value) -> CmdResult {
 
 /// Opens the login a STAC entry's cube sends, as its preparation would, before the accounts it is
 /// bound to are recorded. A Zarr entry's preparation sends no web login.
+#[cfg(not(target_arch = "wasm32"))]
 fn open_login(s: &mut Session, p: &Value) -> Result<(), String> {
     let asked = Asked::of(s, &find(entry_id(p)?)?, p)?;
     if !asked.zarr {
@@ -95,6 +96,9 @@ fn open_login(s: &mut Session, p: &Value) -> Result<(), String> {
     }
     Ok(())
 }
+
+#[cfg(target_arch = "wasm32")]
+use super::reads::no_open as open_login;
 
 fn entry_id(p: &Value) -> Result<&str, String> {
     ps(p, "id").map(str::trim).filter(|i| !i.is_empty()).ok_or_else(|| "id is required (an entry of cube.catalog)".into())

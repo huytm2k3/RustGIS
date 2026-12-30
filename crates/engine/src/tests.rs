@@ -51948,11 +51948,34 @@ fn service_and_cube_reads_on_their_thread_open_a_remembered_login() {
             let read = read_ahead(&mut s, command, &q).and_then(|read| read.run(&Control::new()));
             // The server's answer isn't what these commands expect: only how it was asked counts.
             if let Err(why) = read.and_then(|read| read_land(&mut s, read)) {
-                assert!(!why.contains("account changed") && !why.contains(KEY), "{command}, named {named}: {why}");
+                // A wrong key would be answered 401: the log records only that one was sent.
+                assert!(!why.contains("account changed") && !why.contains("401") && !why.contains(KEY), "{command}, named {named}: {why}");
             }
             let asked = asked.lock().unwrap();
             assert!(!asked.is_empty() && asked.iter().all(|(_, sent)| *sent), "{command}, named {named}: {asked:?}");
         }
+    }
+}
+
+/// A trend or summary of the map's own layers opens no web login, whatever `collection` and `url`
+/// come with them: `layers` comes first, as when it is worked out (#6425).
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_cube_of_layers_leaves_a_remembered_login_unopened() {
+    let store: std::sync::Arc<dyn rustgis_data::secrets::SecretStore> = std::sync::Arc::new(rustgis_data::secrets::MemorySecrets::new());
+    let mut first = Session::new(Project::default());
+    first.database_logins.set_store(Some(store.clone()));
+    let new = json!({"kind": "stac", "name": "Saved", "address": "http://127.0.0.1:9", "auth": "header", "keyName": "X-Key"});
+    let connection = first.run("connection.new", &new).unwrap()["id"].as_str().unwrap().to_string();
+    let login = json!({"id": connection, "apiKey": "RGSYNTH_layers_6425", "remember": true, "allowInsecure": true});
+    first.run("connection.login", &login).unwrap();
+    for command in ["cube.trend", "cube.reduce"] {
+        let mut s = Session::new(Project::default());
+        s.database_logins.set_store(Some(store.clone()));
+        s.connections.connections = first.connections.connections.clone();
+        let q = json!({"layers": [], "collection": "c", "url": "http://127.0.0.1:9/a.json", "stat": "mean"});
+        assert!(s.run(command, &q).is_err(), "{command}: no layers make no cube");
+        assert!(!crate::service_logins::logged_in(&s, &s.connections.connections[0]), "{command}");
     }
 }
 
