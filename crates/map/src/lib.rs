@@ -6305,10 +6305,10 @@ impl Map {
     /// Whether the mask `by` names ([`Map::mask_polygon_layer`]) leaves out a point in the camera's
     /// coordinates, as a frame fills it at 1:`scale`: outside every one of its polygons, each with
     /// its own holes (even-odd), so where two of them overlap is inside. A feature its definition
-    /// query, time window or display filters hide doesn't count, as for the frame. Only the shapes whose kept box ([`Layer::projected_extents`]) holds the point are
-    /// read. `None` when it leaves nothing out there that this can tell: no polygon layer has that
-    /// name (the layer is drawn whole), or its shapes are streamed from their source, which only
-    /// a frame reads.
+    /// query, time window or display filters hide doesn't count, as for the frame. Only the shapes
+    /// whose kept box ([`Layer::projected_extents`]) holds the point are read. `None` when it
+    /// leaves nothing out there that this can tell: no polygon layer has that name (the layer is
+    /// drawn whole), or its shapes are streamed from their source, which only a frame reads.
     pub fn mask_leaves_out(&mut self, by: &str, p: Coord, scale: f64) -> Option<bool> {
         let (flat, key) = (self.flat(), self.projection.code());
         let mi = self.mask_polygon_layer(by)?;
@@ -10144,9 +10144,6 @@ mod tests {
         assert_eq!(m.hits_in(&Extent::from_points(a, b), 1e6), vec![(id, vec![0, 1])]);
     }
 
-    /// A mask layer with non-finite projected vertices splits at them and closes each finite run,
-    /// matching the renderer; a streamed or windowed mask layer returns `None` rather than judging
-    /// from partial resident rows (#2530).
     /// #6335: as the frame fills it, a mask is the union of the features its layer draws.
     #[test]
     fn mask_leaves_out_nothing_where_two_features_overlap() {
@@ -10167,6 +10164,9 @@ mod tests {
         assert_eq!(out(&mut m), [Some(false), Some(false), Some(true), Some(true)]);
     }
 
+    /// A mask layer with non-finite projected vertices splits at them and closes each finite run,
+    /// matching the renderer; a streamed or windowed mask layer returns `None` rather than judging
+    /// from partial resident rows (#2530).
     #[test]
     fn mask_leaves_out_closes_finite_runs_and_skips_streamed_masks() {
         let mut m = Map::new("Map");
