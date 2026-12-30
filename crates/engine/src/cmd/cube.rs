@@ -1752,7 +1752,9 @@ fn open_login(s: &mut Session, p: &Value) -> Result<(), String> {
     if !works_ahead(p) {
         return Ok(());
     }
-    let p = super::cube_catalog::with_entry(p)?;
+    // This runs again as a read lands: an entry gone from the hosted list by then mustn't turn
+    // away what was read, and one never there is the command's to say.
+    let Ok(p) = super::cube_catalog::with_entry(p) else { return Ok(()) };
     // The preparation's own choice (`layers` comes first); one it can't make is its to refuse.
     if matches!(cube_choice(s, &p), Ok(CubeChoice::Collection)) {
         super::stac::open_login(s, &p)?;
@@ -3656,6 +3658,14 @@ fn cube_inputs(input: &super::InputContext<'_>, p: &Value) -> Result<super::Inpu
 
 #[cfg(test)]
 mod tests {
+    /// It runs again as a read lands: a catalog entry gone by then is not its concern.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn the_login_step_leaves_a_missing_entry_to_the_command() {
+        let mut s = crate::Session::new(crate::Project::default());
+        assert_eq!(super::open_login(&mut s, &serde_json::json!({"cube": "no-such-entry"})), Ok(()));
+    }
+
     /// Things read one after another with callbacks (#3883): each placed in turn whether answered
     /// at once or later on another thread, 100,000 answered at once without the stack growing, and
     /// none asked for once cancelled, the run ending as cancelled.
