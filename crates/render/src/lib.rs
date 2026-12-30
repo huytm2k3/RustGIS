@@ -11375,9 +11375,8 @@ struct MaskPath {
 fn turns_left(ring: &[Coord], lonlat: bool) -> bool {
     let mut points = ring.iter().filter(|c| c.is_finite());
     let Some(first) = points.next() else { return true };
-    // A closed ring ends on its first point, so its latitude is summed there.
-    let (mut x, mut y, mut sum, mut lats) = (0.0, 0.0, 0.0, 0.0);
-    let mut lon = first.x;
+    let (mut x, mut y, mut sum, mut lats) = (0.0, 0.0, 0.0, first.y);
+    let (mut lon, mut last) = (first.x, first);
     for c in points {
         let step = c.x - lon;
         let step = if lonlat { step - (step / 360.0).round() * 360.0 } else { step };
@@ -11386,6 +11385,11 @@ fn turns_left(ring: &[Coord], lonlat: bool) -> bool {
         sum += x * ny - nx * y;
         (x, y) = (nx, ny);
         lats += c.y;
+        last = c;
+    }
+    // A closed ring ends on its first point: each corner counts once, closed or not.
+    if !std::ptr::eq(last, first) && last == first {
+        lats -= first.y;
     }
     // Once round the world: the ring circles the pole its latitudes are nearer, counter-clockwise
     // going east round the north one. Its plane sum says nothing (0 along a parallel).
