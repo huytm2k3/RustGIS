@@ -1248,7 +1248,9 @@ language's code (`en` for English). Commands of a plugin with a [panel](#a-panel
 Tools get `"kind": "tool"` and their local tool id, plus `layers`, which maps layer names
 (not parameter names) to FeatureCollections. A feature's `properties` come sorted by name, so
 each collection also has `fields`, `[{"name", "type"}]` in the layer's own order, under the names
-the `properties` have. When they have file inputs, `files` maps each
+the `properties` have. RustGIS versions before `fields` don't send it: a tool that needs the
+order sets `minRustgisVersion` to the first version with it, and one that also runs on earlier
+versions falls back to the sorted `properties` when `fields` is missing. When they have file inputs, `files` maps each
 parameter name to `{"name": "...", "data": "..."}`, with the contents in standard padded base64.
 A tool's `ok` value can contain:
 
