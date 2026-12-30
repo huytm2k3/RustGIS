@@ -1249,8 +1249,10 @@ Tools get `"kind": "tool"` and their local tool id, plus `layers`, which maps la
 (not parameter names) to FeatureCollections. A feature's `properties` come sorted by name, so
 each collection also has `fields`, `[{"name", "type"}]` in the layer's own order, under the names
 the `properties` have. RustGIS versions before `fields` don't send it: a tool that needs the
-order sets `minRustgisVersion` to the first version with it, and one that also runs on earlier
-versions falls back to the sorted `properties` when `fields` is missing. When they have file inputs, `files` maps each
+order sets `minRustgisVersion` to the first version with it and also checks for `fields` at run
+time, reporting a clear error when it is missing (builds without `fields` can already report that
+version, and the comparison ignores suffixes). A tool that accepts alphabetical order falls back to
+the sorted `properties` instead. When they have file inputs, `files` maps each
 parameter name to `{"name": "...", "data": "..."}`, with the contents in standard padded base64.
 A tool's `ok` value can contain:
 
