@@ -6322,7 +6322,11 @@ impl Map {
         if l.source.is_some() || l.dataset.windowed {
             return None;
         }
-        let drawn = l.has_drawn_filter(scale).then(|| l.drawn_rows(scale));
+        // A stopped pass answers nothing.
+        let drawn = match l.has_drawn_filter(scale) {
+            true => Some(l.drawn_rows_checked(scale).ok()?),
+            false => None,
+        };
         l.projected_in(&flat, &key);
         let (boxes, shapes) = (l.projected_extents(), l.projected_cache());
         let covered = l.projected_rows_where(|e| e.contains(p)).into_iter().any(|row| {

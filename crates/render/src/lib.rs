@@ -11375,7 +11375,8 @@ struct MaskPath {
 fn turns_left(ring: &[Coord], lonlat: bool) -> bool {
     let mut points = ring.iter().filter(|c| c.is_finite());
     let Some(first) = points.next() else { return true };
-    let (mut x, mut y, mut sum, mut lats) = (0.0, 0.0, 0.0, first.y);
+    // A closed ring ends on its first point, so its latitude is summed there.
+    let (mut x, mut y, mut sum, mut lats) = (0.0, 0.0, 0.0, 0.0);
     let mut lon = first.x;
     for c in points {
         let step = c.x - lon;

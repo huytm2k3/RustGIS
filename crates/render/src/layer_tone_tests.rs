@@ -399,6 +399,9 @@ fn a_ring_round_a_pole_has_a_turn() {
         ring.reverse();
         assert_eq!(super::turns_left(&ring, true), !east_is_left);
     }
+    // Each corner counts once, wherever the closed ring starts.
+    let [a, b, c] = [(0.0, 80.0), (120.0, -30.0), (-120.0, -30.0)].map(|(x, y)| Coord::new(x, y));
+    assert_eq!(super::turns_left(&[a, b, c, a], true), super::turns_left(&[b, c, a, b], true));
 }
 
 /// The edge fades evenly over the feather's millimetres past the shapes, at any pixel density,
