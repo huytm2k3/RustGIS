@@ -9525,8 +9525,13 @@ fn read_zip_source_with<S: crate::zip::Source + ?Sized>(
     // The layers that count toward [`MAX_ZIP_LAYERS`]: a Shapefile another layer is picked over is
     // only named, so it hides no picked layer behind it.
     let held = |out: &[ZipLayerRead]| out.iter().filter(|r| !matches!(r, ZipLayerRead::Unpicked { .. })).count();
-    // Members that couldn't be read are skipped, and said in the first layer's report.
+    // Members that couldn't be read are skipped, and said in the first layer's report, with
+    // `LossCode::DroppedFeature`.
     let mut skipped: Vec<String> = left_inside.into_inner();
+    // Members and layers past [`MAX_ZIP_LAYERS`], with `LossCode::DroppedOverLimit`.
+    let mut past_limit: Vec<String> = Vec::new();
+    // Text members that don't look like tables (a readme, say): said, but not a loss.
+    let mut not_tables: Vec<String> = Vec::new();
     // Shapefiles picked to be read in place but read from the archive, each with why.
     #[cfg(not(target_arch = "wasm32"))]
     let mut not_unpacked: Vec<String> = Vec::new();
@@ -9566,7 +9571,7 @@ fn read_zip_source_with<S: crate::zip::Source + ?Sized>(
     let mut overlays_left: Vec<(String, usize)> = Vec::new();
     for n in shps {
         if held(&out) >= MAX_ZIP_LAYERS {
-            skipped.push(format!("{n} (past the {MAX_ZIP_LAYERS}-layer limit)"));
+            past_limit.push(format!("{n} (past the {MAX_ZIP_LAYERS}-layer limit)"));
             // Its `.dbf` goes with it, as a read one's does: it isn't a table of its own.
             if let Some(dbf) = take(&mut entries, &stem(&n), "dbf") {
                 if let Some(why) = crate::zip::over_limit(&dbf, inflated.get()) {
@@ -9811,7 +9816,7 @@ fn read_zip_source_with<S: crate::zip::Source + ?Sized>(
             let columns = delimited_text(&n, &b).map_or(0, |(text, _)| delimited_table_columns(&text));
             let readme = n.rsplit('/').next().is_some_and(|leaf| leaf.eq_ignore_ascii_case("readme.txt"));
             if columns == 0 || (columns == 1 && readme) {
-                skipped.push(format!("{n} (not recognised as a data table; extract it and open separately to read as text)"));
+                not_tables.push(format!("{n} (not recognised as a data table; extract it and open separately to read as text)"));
                 continue;
             }
         }
@@ -9819,7 +9824,7 @@ fn read_zip_source_with<S: crate::zip::Source + ?Sized>(
             if let Some(cpg) = cpg_entry {
                 check(&cpg)?;
             }
-            skipped.push(format!("{n} (past the {MAX_ZIP_LAYERS}-layer limit)"));
+            past_limit.push(format!("{n} (past the {MAX_ZIP_LAYERS}-layer limit)"));
             continue;
         }
         let plain = |reads: Vec<(Dataset, ReadReport)>| {
@@ -9906,7 +9911,7 @@ fn read_zip_source_with<S: crate::zip::Source + ?Sized>(
             let result = read_zip_gpkg(leaf, &n, b, room, budget, &mut overflow, pick, &mut unpicked, &mut gpkg_rasters).map(plain);
             out.extend(unpicked.into_iter().map(|name| ZipLayerRead::Unpicked { name, notes: crate::loss::Notes::new() }));
             for name in overflow {
-                skipped.push(format!("{n}: {name} (past the {MAX_ZIP_LAYERS}-layer limit)"));
+                past_limit.push(format!("{n}: {name} (past the {MAX_ZIP_LAYERS}-layer limit)"));
             }
             result
         } else {
@@ -9920,7 +9925,7 @@ fn read_zip_source_with<S: crate::zip::Source + ?Sized>(
             Ok(layers) => {
                 for mut layer in layers {
                     if held(&out) >= MAX_ZIP_LAYERS {
-                        skipped.push(format!("{n}: {} (past the {MAX_ZIP_LAYERS}-layer limit)", layer.dataset.name));
+                        past_limit.push(format!("{n}: {} (past the {MAX_ZIP_LAYERS}-layer limit)", layer.dataset.name));
                         continue;
                     }
                     layer.dataset.source = Some(format!("{file_name}/{n}"));
@@ -9976,6 +9981,8 @@ fn read_zip_source_with<S: crate::zip::Source + ?Sized>(
     let picked = pick.is_some_and(|want| out.iter().any(|layer| layer.is_picked(want)));
     let gpkg_rasters = if picked { Vec::new() } else { cap(gpkg_rasters) };
     let mut skipped = cap(skipped);
+    let past_limit = cap(past_limit);
+    let not_tables = cap(not_tables);
     let over_limit_count = over_limit.len();
     let over_limit = cap(over_limit);
     let mut geotiffs = geotiffs.into_inner();
@@ -10013,6 +10020,8 @@ fn read_zip_source_with<S: crate::zip::Source + ?Sized>(
     });
     if out.is_empty() {
         let mut reasons = skipped;
+        reasons.extend(past_limit);
+        reasons.extend(not_tables);
         reasons.extend(over_limit);
         let why = if reasons.is_empty() { String::new() } else { format!(": {}", reasons.join("; ")) };
         let hint = if reasons.is_empty() && overlays.is_none() {
@@ -10070,7 +10079,19 @@ fn read_zip_source_with<S: crate::zip::Source + ?Sized>(
     if let Some(first) = out.first_mut()
         && !skipped.is_empty()
     {
-        first.messages_mut().push(format!("{file_name}: skipped {}", skipped.join("; ")));
+        let said = format!("{file_name}: skipped {}", skipped.join("; "));
+        first.messages_mut().push(crate::loss::Note::loss(crate::loss::LossCode::DroppedFeature, said));
+    }
+    if let Some(first) = out.first_mut()
+        && !past_limit.is_empty()
+    {
+        let said = format!("{file_name}: skipped {}", past_limit.join("; "));
+        first.messages_mut().push(crate::loss::Note::loss(crate::loss::LossCode::DroppedOverLimit, said));
+    }
+    if let Some(first) = out.first_mut()
+        && !not_tables.is_empty()
+    {
+        first.messages_mut().push(format!("{file_name}: skipped {}", not_tables.join("; ")));
     }
     #[cfg(not(target_arch = "wasm32"))]
     if let Some(first) = out.first_mut()
@@ -19362,7 +19383,7 @@ mod tests {
         let entries: Vec<_> = (0..33).map(|i| (format!("tables/table{i:02}.dbf"), dbf.clone())).collect();
         let limited = read_zip("tables.zip", &crate::zip::write(&entries).unwrap()).unwrap();
         assert_eq!(limited.len(), MAX_ZIP_LAYERS);
-        assert_eq!(limited[0].1.messages, ["tables.zip: skipped tables/table32.dbf (past the 32-layer limit)"]);
+        assert_eq!(limited[0].1.messages.texts().collect::<Vec<_>>(), ["tables.zip: skipped tables/table32.dbf (past the 32-layer limit)"]);
     }
 
     /// A small file can expand into many owned rows; both loose and zipped tables must fit
@@ -19556,7 +19577,7 @@ mod tests {
         assert!(clean[0].1.messages.is_empty());
         entries.push(("tables/Addresses.MID".into(), b"1,Main St".to_vec()));
         let mixed = read_zip("map.zip", &crate::zip::write(&entries).unwrap()).unwrap();
-        assert_eq!(mixed[0].1.messages, ["map.zip: skipped tables/Addresses.MID (no .mif beside it)"]);
+        assert_eq!(mixed[0].1.messages.texts().collect::<Vec<_>>(), ["map.zip: skipped tables/Addresses.MID (no .mif beside it)"]);
         let error = read_zip("map.zip", &crate::zip::write(&entries[1..]).unwrap()).unwrap_err().to_string();
         assert!(error.contains("tables/Addresses.MID (no .mif beside it)"), "{error}");
     }
@@ -19575,6 +19596,38 @@ mod tests {
             at = i + 46;
         }
         zip
+    }
+
+    /// Members left out of a zip that opens carry a loss code, one notice for each code; a readme
+    /// that isn't a table carries none (#6402).
+    #[test]
+    fn zip_members_left_out_have_a_loss_code() {
+        use crate::loss::LossCode::{DroppedFeature, DroppedOverLimit};
+        let codes = |entries: &[(String, Vec<u8>)]| {
+            let layers = read_zip("x.zip", &crate::zip::write(entries).unwrap()).unwrap();
+            layers[0].1.messages.iter().map(|m| (m.loss, m.text.clone())).collect::<Vec<_>>()
+        };
+        let csv = |i: usize| (format!("t{i:02}.csv"), b"a,b\n1,2\n".to_vec());
+        let mut entries: Vec<_> = (0..MAX_ZIP_LAYERS).map(csv).collect();
+        assert_eq!(codes(&entries), []);
+        entries.push(("readme.txt".to_string(), b"About this data\n".to_vec()));
+        assert_eq!(
+            codes(&entries),
+            [(
+                None,
+                "x.zip: skipped readme.txt (not recognised as a data table; extract it and open separately to read as text)".to_string()
+            )]
+        );
+        entries.pop();
+        entries.push(csv(MAX_ZIP_LAYERS));
+        entries.push(("lone.mid".to_string(), b"1\n".to_vec()));
+        assert_eq!(
+            codes(&entries),
+            [
+                (Some(DroppedFeature), "x.zip: skipped lone.mid (no .mif beside it)".to_string()),
+                (Some(DroppedOverLimit), "x.zip: skipped t32.csv (past the 32-layer limit)".to_string()),
+            ]
+        );
     }
 
     #[test]
@@ -19659,7 +19712,10 @@ mod tests {
         }
         let layers = read_zip("x.zip", &crate::zip::write(&shapefiles(MAX_ZIP_LAYERS + 2)).unwrap()).unwrap();
         assert_eq!(layers.len(), MAX_ZIP_LAYERS);
-        assert_eq!(layers[0].1.messages, ["x.zip: skipped s32.shp (past the 32-layer limit); s33.shp (past the 32-layer limit)"]);
+        assert_eq!(
+            layers[0].1.messages.texts().collect::<Vec<_>>(),
+            ["x.zip: skipped s32.shp (past the 32-layer limit); s33.shp (past the 32-layer limit)"]
+        );
         let layers = read_zip("x.zip", &crate::zip::write(&shapefiles(MAX_ZIP_LAYERS)).unwrap()).unwrap();
         assert_eq!(layers.len(), MAX_ZIP_LAYERS);
         assert!(layers.iter().all(|(_, r)| r.messages.is_empty()), "{:?}", layers[0].1.messages);
@@ -19671,7 +19727,7 @@ mod tests {
         };
         let layers = read_zip("x.zip", &crate::zip::write(&mifs(MAX_ZIP_LAYERS + 1)).unwrap()).unwrap();
         assert_eq!(layers.len(), MAX_ZIP_LAYERS);
-        assert_eq!(layers[0].1.messages, ["x.zip: skipped m32.mif (past the 32-layer limit)"]);
+        assert_eq!(layers[0].1.messages.texts().collect::<Vec<_>>(), ["x.zip: skipped m32.mif (past the 32-layer limit)"]);
         let layers = read_zip("x.zip", &crate::zip::write(&mifs(MAX_ZIP_LAYERS)).unwrap()).unwrap();
         assert!(layers.iter().all(|(_, r)| r.messages.is_empty()), "{:?}", layers[0].1.messages);
         // A damaged `.mid` beside a `.mif` past the limit is still checked: the archive is refused.
