@@ -51905,6 +51905,53 @@ fn a_stac_search_read_on_its_thread_opens_a_remembered_login() {
     }
 }
 
+/// The other commands read on a thread open a remembered login as they are asked too: each asks
+/// its server with it, as it does run directly (#6425).
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn service_and_cube_reads_on_their_thread_open_a_remembered_login() {
+    use crate::cmd::reads::{read_ahead, read_land};
+    use rustgis_analysis::control::Control;
+    const KEY: &str = "RGSYNTH_read_ahead_6425";
+    let (base, asked) = serve_stac_items_behind_a_key(&["a"], Some(KEY), "");
+    let store: std::sync::Arc<dyn rustgis_data::secrets::SecretStore> = std::sync::Arc::new(rustgis_data::secrets::MemorySecrets::new());
+    let mut first = Session::new(Project::default());
+    first.database_logins.set_store(Some(store.clone()));
+    let new = json!({"kind": "stac", "name": "Saved", "address": base, "auth": "header", "keyName": "X-Key"});
+    let connection = first.run("connection.new", &new).unwrap()["id"].as_str().unwrap().to_string();
+    first.run("connection.login", &json!({"id": connection, "apiKey": KEY, "remember": true, "allowInsecure": true})).unwrap();
+    let url = format!("{base}/a.json");
+    let cube = json!({"url": url, "collection": "c", "asset": "data", "bbox": [0, 0, 1, 1], "start": "2025-01-01", "end": "2025-01-02"});
+    for (command, mut q) in [
+        ("service.layers", json!({"url": url, "type": "wms"})),
+        ("service.add", json!({"url": url, "type": "wms", "layer": "a"})),
+        ("stac.addCube", cube.clone()),
+        ("cube.trend", cube.clone()),
+        ("cube.reduce", {
+            let mut q = cube;
+            q["stat"] = json!("mean");
+            q
+        }),
+    ] {
+        for named in [false, true] {
+            if named {
+                q["connection"] = json!(connection);
+            }
+            let mut s = Session::new(Project::default());
+            s.database_logins.set_store(Some(store.clone()));
+            s.connections.connections = first.connections.connections.clone();
+            asked.lock().unwrap().clear();
+            let read = read_ahead(&mut s, command, &q).and_then(|read| read.run(&Control::new()));
+            // The server's answer isn't what these commands expect: only how it was asked counts.
+            if let Err(why) = read.and_then(|read| read_land(&mut s, read)) {
+                assert!(!why.contains("account changed") && !why.contains(KEY), "{command}, named {named}: {why}");
+            }
+            let asked = asked.lock().unwrap();
+            assert!(!asked.is_empty() && asked.iter().all(|(_, sent)| *sent), "{command}, named {named}: {asked:?}");
+        }
+    }
+}
+
 /// A STAC search limited to a shape (`intersects`, from GeoJSON or the selected features, widened
 /// by `buffer` metres): the shape is sent in place of the bbox, what merging leaves out is said
 /// once, and clean input says nothing.
