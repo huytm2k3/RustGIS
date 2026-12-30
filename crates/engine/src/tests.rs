@@ -19694,6 +19694,13 @@ fn time_bind_on_a_layer_read_in_place_says_what_was_read() {
     let mut s = Session::new(Project::default());
     s.run("layer.addData", &json!({"path": path.display().to_string(), "stream": true})).unwrap();
     let layer = s.map().layers[0].id;
+    let fields = |s: &mut Session| {
+        let mark = s.notice_mark();
+        let r = s.run("time.fields", &json!({"layer": layer})).unwrap();
+        let said = s.notices_since(mark).iter().filter(|n| n.loss == Some(LossCode::DroppedUnreadFeature)).count();
+        (r["readInPlace"].as_u64(), r["fields"].as_array().unwrap().len(), said)
+    };
+    assert_eq!(fields(&mut s), (Some(0), 0, 1), "no fields yet, and said why");
     // Nothing read yet: not "no value reads as a date".
     for params in [json!({"layer": layer, "field": "i"}), json!({"layer": layer})] {
         let e = s.run("time.bind", &params).unwrap_err();
@@ -19713,6 +19720,9 @@ fn time_bind_on_a_layer_read_in_place_says_what_was_read() {
     assert_eq!(said(&mut s, json!({"layer": layer, "field": "i", "start": 2000, "end": 2020})), 0, "both ends given");
     s.run("layer.loadAll", &json!({"layer": layer})).unwrap();
     assert_eq!(said(&mut s, json!({"layer": layer, "field": "i"})), 0, "the whole layer is read");
+    let (marker, count, coded) = fields(&mut s);
+    assert_eq!((marker, coded), (None, 0));
+    assert!(count > 0);
 }
 
 /// What a command says of a layer read in place that it looked at only in part is a loss, so

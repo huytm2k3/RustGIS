@@ -56,7 +56,19 @@ pub fn commands() -> Vec<C> {
             let id = s.layer_id(p)?;
             let l = s.map().layer(id).ok_or("no such layer")?;
             let fields: Vec<Value> = time_fields(&l.dataset).into_iter().map(|(n, share)| json!({"field": n, "share": share})).collect();
-            Ok(json!({"fields": fields, "bound": l.time.as_ref().map(|t| t.field.clone())}))
+            let mut r = json!({"fields": fields, "bound": l.time.as_ref().map(|t| t.field.clone())});
+            // As `time.bind`: an empty list from part of a layer doesn't say it has no dates (#6323).
+            if let Some((layer, read, _)) = super::select::partly_read(l) {
+                r["readInPlace"] = json!(read);
+                s.notify_loss(
+                    rustgis_data::loss::LossCode::DroppedUnreadFeature,
+                    NoticeText::format(
+                        "{layer}: date fields were looked for in the {read} features read for the view only: Load All Features (layer.loadAll) to look at them all",
+                        [("layer", layer.into()), ("read", read.to_string().into())],
+                    ),
+                );
+            }
+            Ok(r)
         }).roles(&[]).effects(crate::policy::Effects::NONE)
         .view()
         .when(need_feature_layer)

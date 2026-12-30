@@ -362,9 +362,12 @@ fn layers_menu(app: &mut RustGisApp, ui: &mut Ui) {
                 .filter(|l| !l.is_raster())
                 .map(|l| {
                     let fields = time_fields(&l.dataset);
-                    // Listed though no date is read yet, when only part of it is.
-                    let unread = (fields.is_empty() && rustgis_engine::cmd::select::partly_read(l).is_some()).then(|| no_dates(l));
-                    (l.id, l.name.clone(), l.time.as_ref().map(|t| t.field.clone()), fields, unread)
+                    let bound = l.time.as_ref().map(|t| t.field.clone());
+                    // Listed though no date is read yet, when only part of it is. A bound layer
+                    // keeps showing its field instead.
+                    let unread = (bound.is_none() && fields.is_empty() && rustgis_engine::cmd::select::partly_read(l).is_some())
+                        .then(|| no_dates(l));
+                    (l.id, l.name.clone(), bound, fields, unread)
                 })
                 .filter(|(_, _, bound, fields, unread)| bound.is_some() || !fields.is_empty() || unread.is_some())
                 .collect();
@@ -516,5 +519,11 @@ mod tests {
         assert!(h.query_by_label("Events").is_some());
         assert!(h.query_by_label_contains("No date among the features read").is_some());
         assert!(h.query_by_label("No layer has a field of dates.").is_none());
+        // Bound, it shows its field rather than the reason, though still nothing is read.
+        let layer = h.state().session.map().layers.iter().find(|l| l.name == "Events").unwrap().id;
+        h.state_mut().session.map_mut().layer_mut(layer).unwrap().time = Some(rustgis_engine::map::time::TimeBinding::new("when"));
+        h.run();
+        assert!(h.query_by_label_contains("Field: when").is_some());
+        assert!(h.query_by_label_contains("No date among the features read").is_none());
     }
 }
