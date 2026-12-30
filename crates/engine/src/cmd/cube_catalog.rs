@@ -88,15 +88,17 @@ fn open(s: &mut Session, p: &Value) -> CmdResult {
 
 /// Opens the login a STAC entry's cube sends, as its preparation would, before the accounts it is
 /// bound to are recorded. A Zarr entry's preparation sends no web login.
+///
+/// Only the address is looked at: this runs again as a read lands, when the map may have moved
+/// and the hosted list changed, and neither may turn away what was read for the area as it was.
+/// What `p` gets wrong is the command's to say.
 #[cfg(not(target_arch = "wasm32"))]
 fn open_login(s: &mut Session, p: &Value) -> Result<(), String> {
-    let asked = Asked::of(s, &find(entry_id(p)?)?, p)?;
-    if !asked.zarr {
-        super::stac::open_login(s, &asked.params)?;
+    match entry_id(p).and_then(find) {
+        Ok(e) if matches!(e.source, Source::Stac { .. }) => super::stac::open_login(s, &json!({"url": e.url})),
+        _ => Ok(()),
     }
-    Ok(())
 }
-
 #[cfg(target_arch = "wasm32")]
 use super::reads::no_open as open_login;
 
@@ -373,6 +375,16 @@ pub fn opens_zarr(p: &Value) -> bool {
 mod tests {
     use super::*;
     use rustgis_analysis::control::{Control, install_progress};
+
+    /// It runs again as a read lands: an area the entry doesn't meet by then is not its concern.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn the_login_step_does_not_look_at_the_area() {
+        let mut s = Session::new(crate::Project::default());
+        for p in [json!({"id": "bdc-mod13q1-ndvi", "bbox": [0, 0, 1, 1]}), json!({"id": "no-such-entry"})] {
+            assert_eq!(open_login(&mut s, &p), Ok(()), "{p}");
+        }
+    }
 
     /// A catalogue's cube stops at each look at Cancel, between the cube and its licence too: what
     /// was read is never landed, and a licence read as Cancel was pressed isn't taken for one that
