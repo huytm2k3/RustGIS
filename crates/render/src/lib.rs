@@ -11403,15 +11403,15 @@ fn draws_over_itself(ring: &[Coord], lonlat: bool) -> bool {
     if n < 4 {
         return false;
     }
-    let mut points = finite.clone();
-    points.sort_unstable_by(|a, b| a.x.total_cmp(&b.x).then(a.y.total_cmp(&b.y)));
-    if points.windows(2).any(|w| matches!(w, [a, b] if a == b)) {
-        return true;
-    }
     let mut edges: Vec<(Coord, Coord)> = finite.iter().zip(finite.iter().cycle().skip(1)).map(|(a, b)| (*a, *b)).collect();
     // A ring round a pole ends a turn from where it began: nothing closes it on this plane.
     if lonlat && edges.last().is_some_and(|(a, b)| (a.x - b.x).abs() > 180.0) {
         edges.pop();
+    }
+    // The edges hold the ring's order now, so its points can be sorted where they are.
+    finite.sort_unstable_by(|a, b| a.x.total_cmp(&b.x).then(a.y.total_cmp(&b.y)));
+    if finite.windows(2).any(|w| matches!(w, [a, b] if a == b)) {
+        return true;
     }
     edges.sort_unstable_by(|a, b| a.0.x.min(a.1.x).total_cmp(&b.0.x.min(b.1.x)));
     let side = |(a, b): (Coord, Coord), c: Coord| (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x);
@@ -11493,7 +11493,14 @@ fn polygon_mask(
         // The mask's shapes go straight into the path, without copying them.
         let mut outer = None;
         let mut alone = Vec::new();
-        let mut add = |g: &Geometry| mask_rings(ctx, &mut pb, &mut alone, g, &mut outer);
+        let (mut seen, mut stopped) = (0usize, false);
+        let mut add = |g: &Geometry| {
+            stopped = stopped || (seen % cancel::EVERY == 0 && cancel::requested());
+            seen += 1;
+            if !stopped {
+                mask_rings(ctx, &mut pb, &mut alone, g, &mut outer);
+            }
+        };
         if let Some(source) = map.layers.get(mi).and_then(|l| l.source.as_ref()).and_then(|s| s.chunk_source()) {
             // Its features come in the source's own system: in longitude/latitude for
             // the globe, as the map draws them on a flat map.
@@ -11608,6 +11615,9 @@ fn polygon_mask(
                     }
                 }
             }
+        }
+        if stopped {
+            return None;
         }
         entry.insert(MaskPath { union: pb.finish(), alone });
     }
