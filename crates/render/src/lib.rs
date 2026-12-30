@@ -11379,54 +11379,53 @@ fn turns_left(ring: &[Coord], lonlat: bool) -> bool {
     sum >= 0.0
 }
 
-/// Whether `ring`'s windings can't be told by one turn, so it can't join a non-zero union: it
-/// crosses itself, passes a point twice, has a place the flat map can't show (its runs are each
-/// closed alone), or is too tangled to check in a bounded number of steps.
+/// Whether `ring`'s windings can't be told by one turn, so it can't join a non-zero union: it has a
+/// place the flat map can't show (its runs are each closed alone), or it doesn't turn round once, as
+/// a ring that doesn't cross itself does (a figure of eight turns round no time, a star drawn in one
+/// stroke twice). One whose loops cancel out, one each way, still passes for a plain ring: finding
+/// it takes a search for crossings, too slow for every ring of every frame.
 fn draws_over_itself(ring: &[Coord], lonlat: bool) -> bool {
     if !lonlat && ring.iter().any(|c| !c.is_finite()) {
         return true;
     }
-    let mut finite = ring.iter().filter(|c| c.is_finite()).copied().collect::<Vec<_>>();
-    finite.dedup();
-    if finite.len() > 1 && finite.first() == finite.last() {
-        finite.pop();
-    }
-    // A longitude steps the short way round, as in `turns_left`.
-    let mut last: Option<Coord> = None;
-    for c in &mut finite {
-        if let Some(l) = last.filter(|_| lonlat) {
-            c.x -= ((c.x - l.x) / 360.0).round() * 360.0;
+    let mut points = ring.iter().filter(|c| c.is_finite());
+    let Some(first) = points.next() else { return false };
+    // How often the direction passes east turning left less how often turning right, and how often
+    // it turns straight back, which may be either way.
+    let (mut round, mut back) = (0i64, 0i64);
+    let up = |d: (f64, f64)| d.1 > 0.0 || (d.1 == 0.0 && d.0 > 0.0);
+    // Only an edge on the other side of east and west than the last can pass it, or turn back.
+    let mut pass = |a: (f64, f64), b: (f64, f64)| {
+        let cross = a.0 * b.1 - a.1 * b.0;
+        back += i64::from(cross == 0.0);
+        round += if up(b) { i64::from(cross >= 0.0) } else { -i64::from(cross < 0.0) };
+    };
+    let (mut at, mut start, mut last, mut east) = (first, None, (0.0, 0.0), 0.0);
+    for c in points.chain(std::iter::once(first)) {
+        // A longitude steps the short way round, as in `turns_left`.
+        let step = c.x - at.x;
+        let step = if lonlat { step - (step / 360.0).round() * 360.0 } else { step };
+        let d = (step, c.y - at.y);
+        at = c;
+        if d == (0.0, 0.0) {
+            continue;
         }
-        last = Some(*c);
-    }
-    let n = finite.len();
-    if n < 4 {
-        return false;
-    }
-    let mut edges: Vec<(Coord, Coord)> = finite.iter().zip(finite.iter().cycle().skip(1)).map(|(a, b)| (*a, *b)).collect();
-    // A ring round a pole ends a turn from where it began: nothing closes it on this plane.
-    if lonlat && edges.last().is_some_and(|(a, b)| (a.x - b.x).abs() > 180.0) {
-        edges.pop();
-    }
-    // The edges hold the ring's order now, so its points can be sorted where they are.
-    finite.sort_unstable_by(|a, b| a.x.total_cmp(&b.x).then(a.y.total_cmp(&b.y)));
-    if finite.windows(2).any(|w| matches!(w, [a, b] if a == b)) {
-        return true;
-    }
-    edges.sort_unstable_by(|a, b| a.0.x.min(a.1.x).total_cmp(&b.0.x.min(b.1.x)));
-    let side = |(a, b): (Coord, Coord), c: Coord| (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x);
-    let mut steps = edges.len().saturating_mul(64);
-    for (i, &e) in edges.iter().enumerate() {
-        let east = e.0.x.max(e.1.x);
-        for &f in edges.iter().skip(i + 1).take_while(|f| f.0.x.min(f.1.x) <= east) {
-            let Some(left) = steps.checked_sub(1) else { return true };
-            steps = left;
-            if side(e, f.0) * side(e, f.1) < 0.0 && side(f, e.0) * side(f, e.1) < 0.0 {
-                return true;
-            }
+        east += step;
+        if start.is_none() {
+            start = Some(d);
+        } else if up(d) != up(last) {
+            pass(last, d);
         }
+        last = d;
     }
-    false
+    let Some(start) = start else { return false };
+    if up(start) != up(last) {
+        pass(last, start);
+    }
+    // Turned the other way, each turn straight back passes east once less. A ring round a pole ends
+    // the way it began without turning round.
+    let plain = round - back..=round;
+    if lonlat && east.abs() > 180.0 { !plain.contains(&0) } else { !plain.contains(&1) && !plain.contains(&-1) }
 }
 
 /// Adds a mask feature's polygons to `pb` with outer rings turning one way and holes the other,

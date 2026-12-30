@@ -161,3 +161,23 @@ fn a_mask_read_in_batches_filters_as_its_layer_does() {
         assert_eq!(red(&mut m, &view(0.0, 0.0, TENTH), &Env::default(), &at), want, "{query}");
     }
 }
+
+/// Cells that share densified sides, as a graticule densified for reprojection has, leave no seam.
+#[test]
+fn a_grid_of_densified_cells_leaves_no_seam() {
+    // Six cells of 3 degrees each way, half a pixel off the pixel grid, 500 vertices a side.
+    let cell = |i: u32, j: u32| {
+        let (west, south) = (-9.05 + 3.0 * f64::from(i), -9.05 + 3.0 * f64::from(j));
+        let side = |from: (f64, f64), to: (f64, f64)| {
+            (0..500).map(f64::from).map(move |k| (from.0 + (to.0 - from.0) * k / 500.0, from.1 + (to.1 - from.1) * k / 500.0))
+        };
+        let c = [(west, south), (west + 3.0, south), (west + 3.0, south + 3.0), (west, south + 3.0)];
+        vec![ring(&c.iter().zip(c.iter().cycle().skip(1)).flat_map(|(a, b)| side(*a, *b)).collect::<Vec<_>>())]
+    };
+    let (mut m, _) = masked((0..6).flat_map(|i| (0..6).map(move |j| cell(i, j))).collect());
+    let v = view(0.0, 0.0, TENTH);
+    let pm = render_offscreen_with(&mut m, &v, &Env::default()).unwrap().pixmap;
+    // Well inside the grid: 8 degrees each way of the middle.
+    let seams = (120..280).flat_map(|x| (20..180).map(move |y| (x, y))).filter(|&(x, y)| pm.pixel(x, y).unwrap().green() > 50).count();
+    assert_eq!(seams, 0);
+}
