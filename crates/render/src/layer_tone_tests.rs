@@ -198,6 +198,52 @@ fn a_masked_tone_greys_one_side_of_the_polygons() {
     assert_eq!(greyed(&mut m, masked(false, 0.0)), [true, true, true]);
 }
 
+/// #6335: a mask is the union of its shapes, so where two overlap is inside, and the features the
+/// mask layer's definition query hides don't count, held in memory or read in place.
+#[test]
+fn a_mask_is_the_union_of_the_features_its_layer_draws() {
+    use rustgis_data::{Field, FieldType, Value};
+    for stream in [false, true] {
+        for turned in [false, true] {
+            let (mut m, a, _) = photos();
+            let plain = drawn(&mut m);
+            // The first photo's western two columns, and its middle two: they overlap in the
+            // second. Their rings turn the same way, or against each other.
+            let mut d = Dataset::new("Area", GeometryType::Polygon, vec![Field::new("n", FieldType::Integer)]);
+            d.push(Some(square(-40.0, -20.0)), vec![Value::Int(1)]);
+            let mut second = square(-30.0, -10.0);
+            if turned && let Geometry::Polygon(p) = &mut second {
+                p[0][0].reverse();
+            }
+            d.push(Some(second), vec![Value::Int(2)]);
+            let mask = if stream {
+                let (bytes, _) = rustgis_data::io::write_bytes(&d, "fgb").unwrap();
+                let source = rustgis_data::source::open_bytes("area.fgb", bytes, None).unwrap();
+                m.add_streamed("Area", rustgis_map::source::SourceLayer::from_path("area.fgb", None, source))
+            } else {
+                m.add_dataset(d)
+            };
+            m.layer_mut(mask).unwrap().visible = false;
+            m.layer_mut(a).unwrap().tone = masked(true, 0.0);
+            let greyed = |m: &mut Map| {
+                while sync_view(m, &view()) {
+                    std::thread::sleep(std::time::Duration::from_millis(1)); // test-wait: legacy polling for streamed map reads
+                }
+                let now = drawn(m);
+                [0, 1, 2].map(|i| {
+                    assert!(now[i] == plain[i] || is_grey(&now[i]), "column {i}: {:?}", now[i]);
+                    is_grey(&now[i])
+                })
+            };
+            assert_eq!(greyed(&mut m), [true; 3], "stream {stream}, turned {turned}");
+            m.layer_mut(mask).unwrap().definition_query = Some("n = 1".into());
+            assert_eq!(greyed(&mut m), [true, true, false], "stream {stream}, turned {turned}");
+            m.layer_mut(mask).unwrap().definition_query = Some("n = 2".into());
+            assert_eq!(greyed(&mut m), [false, true, true], "stream {stream}, turned {turned}");
+        }
+    }
+}
+
 /// The edge fades evenly over the feather's millimetres past the shapes, at any pixel density,
 /// also from shapes just past the picture.
 #[test]

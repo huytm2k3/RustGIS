@@ -6781,7 +6781,7 @@ fn draw_frame_attempt(
         let mask = by.and_then(|by| tone_masks.iter().find(|(m, _)| *m == by)).map(|(_, m)| m);
         move |i: usize| mask.map_or(255, |m| m.data().get(i).copied().unwrap_or(0))
     };
-    let tile_masks = tile_masks(map, &ctx, w, h, &flat, &key, &mut mask_paths, failed_source)?;
+    let tile_masks = tile_masks(map, &ctx, w, h, &flat, &key, scale, &mut mask_paths, failed_source)?;
     macro_rules! draw_tiles {
         ($over:expr) => {{
             let over: Option<u32> = $over;
@@ -11344,8 +11344,44 @@ pub(crate) fn blend_mode(b: rustgis_map::effects::Blend) -> tiny_skia::BlendMode
 /// layers: read once a frame, for every layer and tile layer it masks.
 type MaskPaths = std::collections::HashMap<usize, Option<tiny_skia::Path>>;
 
+/// Whether `ring` turns counter-clockwise (its shoelace sum is positive) in its own coordinates.
+/// `lonlat` steps a longitude the short way round, so a ring over the antimeridian keeps its turn.
+fn turns_left(ring: &[Coord], lonlat: bool) -> bool {
+    let mut points = ring.iter().filter(|c| c.is_finite());
+    let Some(first) = points.next() else { return true };
+    let (mut x, mut y, mut sum) = (0.0, 0.0, 0.0);
+    let mut lon = first.x;
+    for c in points {
+        let step = c.x - lon;
+        let step = if lonlat { step - (step / 360.0).round() * 360.0 } else { step };
+        lon = c.x;
+        let (nx, ny) = (x + step, c.y - first.y);
+        sum += x * ny - nx * y;
+        (x, y) = (nx, ny);
+    }
+    sum >= 0.0
+}
+
+/// Adds a mask feature's polygons to `pb` with outer rings turning one way and holes the other,
+/// so a non-zero fill of all the features is their union, each with its holes: where two overlap
+/// is inside, and edges two of them share leave no seam (#6335).
+fn mask_rings(ctx: &Ctx, pb: &mut PathBuilder, g: &Geometry) {
+    let Geometry::Polygon(polys) = g else { return };
+    for poly in polys {
+        for (i, ring) in poly.iter().enumerate() {
+            if turns_left(ring, ctx.globe.is_some()) == (i == 0) {
+                ctx.ring_path(pb, ring, true);
+            } else {
+                let turned: Vec<Coord> = ring.iter().rev().copied().collect();
+                ctx.ring_path(pb, &turned, true);
+            }
+        }
+    }
+}
+
 /// Fills `m` where the shapes of `by`, a polygon layer's name, cover the picture (the first
-/// polygon layer of that name, as `layer.mask` finds it), the whole picture when there is none:
+/// polygon layer of that name, as `layer.mask` finds it), the whole picture when there is none,
+/// leaving out the features its definition query, time window or display filters at `scale` hide:
 /// a layer's mask or a tile layer's (#2530). The shapes' path is kept in `paths`, by the mask
 /// layer's place, for the frame's other masks by it. `None` when its read failed, its source
 /// layer's identity returned through `failed_source`. `m` reaches `pad` pixels past the picture on
@@ -11356,6 +11392,7 @@ fn polygon_mask(
     flat: &rustgis_map::projection::Flat,
     key: &str,
     by: Option<&str>,
+    scale: f64,
     paths: &mut MaskPaths,
     failed_source: &mut Option<u64>,
     m: &mut tiny_skia::Mask,
@@ -11372,13 +11409,7 @@ fn polygon_mask(
     if let std::collections::hash_map::Entry::Vacant(entry) = paths.entry(mi) {
         let mut pb = PathBuilder::new();
         // The mask's shapes go straight into the path, without copying them.
-        let mut add = |g: &Geometry| {
-            if let Geometry::Polygon(polys) = g {
-                for r in polys.iter().flatten() {
-                    ctx.ring_path(&mut pb, r, true);
-                }
-            }
-        };
+        let mut add = |g: &Geometry| mask_rings(ctx, &mut pb, g);
         if let Some(source) = map.layers.get(mi).and_then(|l| l.source.as_ref()).and_then(|s| s.chunk_source()) {
             // Its features come in the source's own system: in longitude/latitude for
             // the globe, as the map draws them on a flat map.
@@ -11398,8 +11429,27 @@ fn polygon_mask(
                     own: Some((crs, rustgis_data::source::whole_plane())),
                 })
             });
-            let result = visit_draw(source.as_ref(), whole.as_ref(), Some(&[]), &mut |features| {
-                for feature in features {
+            // A filtered mask reads the fields too, to test each batch as the layer's draw does.
+            let mut filtered = map.layers.get(mi).filter(|l| l.has_drawn_filter(scale)).map(|l| {
+                let mut probe = l.clone();
+                probe.source = None;
+                probe
+            });
+            let fields: Option<&[usize]> = if filtered.is_some() { None } else { Some(&[]) };
+            let result = visit_draw(source.as_ref(), whole.as_ref(), fields, &mut |features| {
+                let drawn = filtered.as_mut().map(|probe| {
+                    let schema = &probe.dataset;
+                    let mut batch = rustgis_data::Dataset::new(schema.name.clone(), schema.geometry_type, schema.fields.clone());
+                    for feature in &features {
+                        batch.features.push_row(feature.clone());
+                    }
+                    probe.dataset = batch;
+                    probe.drawn_rows(scale)
+                });
+                for (row, feature) in features.into_iter().enumerate() {
+                    if drawn.as_ref().is_some_and(|d| d.get(row) == Some(&false)) {
+                        continue;
+                    }
                     let (_, geometry, _) = feature.into_parts();
                     if let Some(g) = geometry {
                         let g = match (ctx.globe.is_some(), crs == rustgis_data::raster::Crs::LonLat) {
@@ -11430,21 +11480,36 @@ fn polygon_mask(
                 source.clear_whole_draw_error();
             }
         } else if let Some(ml) = map.layers.get_mut(mi) {
+            let drawn = ml.has_drawn_filter(scale).then(|| ml.drawn_rows(scale));
+            let shown = |row: usize| drawn.as_ref().is_none_or(|d| d.get(row) != Some(&false));
             if ctx.globe.is_some() {
                 // In longitude/latitude: its copy there when it is held in another system.
                 if ml.lonlat_in().is_empty() {
-                    ml.dataset.features.rows().filter_map(|f| f.geometry()).for_each(|g| add(&g));
+                    let rows = ml.dataset.features.rows().enumerate().filter(|(row, _)| shown(*row));
+                    rows.filter_map(|(_, f)| f.geometry()).for_each(|g| add(&g));
                 } else {
-                    ml.lonlat_cache().iter().flatten().for_each(&mut add);
+                    for (row, g) in ml.lonlat_cache().iter().enumerate() {
+                        if let Some(g) = g
+                            && shown(row)
+                        {
+                            add(g);
+                        }
+                    }
                 }
             } else {
-                ml.projected_in(flat, key).iter().flatten().for_each(|g| add(&g));
+                for (row, g) in ml.projected_in(flat, key).iter().enumerate() {
+                    if let Some(g) = g
+                        && shown(row)
+                    {
+                        add(&g);
+                    }
+                }
             }
         }
         entry.insert(pb.finish());
     }
     if let Some(p) = paths.get(&mi).and_then(Option::as_ref) {
-        m.fill_path(p, FillRule::EvenOdd, true, Transform::from_translate(pad as f32, pad as f32));
+        m.fill_path(p, FillRule::Winding, true, Transform::from_translate(pad as f32, pad as f32));
     }
     Some(())
 }
@@ -11498,7 +11563,7 @@ fn tone_masks(
             return None;
         }
         let mut m = shadow::try_mask(gw, gh)?;
-        polygon_mask(map, &ctx, flat, key, Some(&by.layer), paths, failed_source, &mut m, pad)?;
+        polygon_mask(map, &ctx, flat, key, Some(&by.layer), scale, paths, failed_source, &mut m, pad)?;
         if pad > 0 {
             m = feathered(&m, feather, pad as usize)?;
         }
@@ -11548,6 +11613,7 @@ fn tile_masks(
     h: u32,
     flat: &rustgis_map::projection::Flat,
     key: &str,
+    scale: f64,
     paths: &mut MaskPaths,
     failed_source: &mut Option<u64>,
 ) -> Option<Vec<(usize, tiny_skia::Mask)>> {
@@ -11561,7 +11627,7 @@ fn tile_masks(
     let mut out = Vec::with_capacity(wanted.len());
     for (i, by) in wanted {
         let mut m = tiny_skia::Mask::new(w, h)?;
-        polygon_mask(map, ctx, flat, key, Some(&by), paths, failed_source, &mut m, 0)?;
+        polygon_mask(map, ctx, flat, key, Some(&by), scale, paths, failed_source, &mut m, 0)?;
         out.push((i, m));
     }
     Some(out)
@@ -11621,7 +11687,7 @@ fn layer_masks_in(
     for (id, by, values, swipe) in wanted {
         // A mask that can't be allocated fails the frame: drawn unmasked, its layer would be whole.
         let mut m = tiny_skia::Mask::new(w, h)?;
-        polygon_mask(map, ctx, flat, key, by.as_deref(), paths, failed_source, &mut m, 0)?;
+        polygon_mask(map, ctx, flat, key, by.as_deref(), scale, paths, failed_source, &mut m, 0)?;
         if let Some(x) = swipe
             && let Some(r) = tiny_skia::Rect::from_xywh(0.0, 0.0, (w as f64 * (grown + x) / (1.0 + 2.0 * grown)) as f32, h as f32)
         {

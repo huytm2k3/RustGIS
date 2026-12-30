@@ -1482,7 +1482,9 @@ the Layers pane, it changes what that pane shows, not the layer, so it isn't a s
 
 ## Layer effects
 
-On the **Style** tab, **Masking** shows a layer only inside another layer's polygons (a tile
+On the **Style** tab, **Masking** shows a layer only inside another layer's polygons, all of them
+together (where two overlap is inside), leaving out the features the mask layer's definition
+query, time window and display filters hide (a tile
 layer, such as a WMS map, takes one from **Masking** in its menu in the Layers pane, or
 `map.setTiles` with `"mask"`, and is added already masked with `"mask"` in `map.addTiles`, or in
 `service.add` for a layer added as map tiles, such as a WMS or WMTS layer);
