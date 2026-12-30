@@ -139,6 +139,8 @@ fn by_id(all: impl Iterator<Item = (u32, u64)>) -> HashMap<u32, u64> {
     found
 }
 
+/// Binds each join of `map`'s layers to what its saved id names: a layer of the map, or one of
+/// `tables` when they came with it.
 fn bind_map(map: &mut Map, tables: Option<&HashMap<u32, u64>>) {
     let layers = by_id(map.layers.iter().map(|l| (l.id, l.instance_id())));
     for layer in map.layers.iter_mut().filter(|l| !l.joins.is_empty()) {
@@ -1594,9 +1596,11 @@ mod tests {
     fn a_join_from_a_file_goes_by_name_not_by_id() {
         let out = Folder::new("by-name");
         let (layer, project) = (out.file("areas.rgislyr"), out.file("p.rgis"));
+        let map = out.file("m.rgismap");
         let mut s = joined_session();
         s.run("layer.save", &json!({"layer": "areas", "path": layer})).unwrap();
         s.run("project.saveAs", &json!({"path": project})).unwrap();
+        s.run("map.save", &json!({"path": map})).unwrap();
         // The table of the saved id is another one here.
         let mut other = Session::new(Project::default());
         for (name, csv) in [("wrong", "code,people\n1,-1\n2,-2\n"), ("census", CENSUS)] {
@@ -1610,6 +1614,11 @@ mod tests {
         let imported = &other.project.maps[1].layers[0];
         assert_eq!(imported.joins[0].from_id, Some(census));
         assert_eq!(imported.dataset.fields.last().unwrap().name, "census.people");
+        assert_eq!(imported.dataset.value(0, imported.dataset.fields.len() - 1).to_string(), "120");
+        // A map file holds no tables.
+        other.run("map.import", &json!({"path": map})).unwrap();
+        let imported = &other.project.maps[2].layers[0];
+        assert_eq!(imported.joins[0].from_id, Some(census));
         assert_eq!(imported.dataset.value(0, imported.dataset.fields.len() - 1).to_string(), "120");
     }
 
