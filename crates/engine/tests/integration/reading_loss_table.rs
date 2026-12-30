@@ -43,7 +43,7 @@ enum Check {
 use Check::{Cases, Gdal, Unchecked};
 
 /// Rows still without a case.
-const UNCHECKED: usize = 19;
+const UNCHECKED: usize = 20;
 
 /// Why rows have no case yet.
 const PARQUET: &str = "needs a binary fixture: RustGIS doesn't write it, and the GDAL CI installs has no Parquet driver";
@@ -81,6 +81,8 @@ const TABLE: &[(&str, &str, Does, Check)] = &[
     ("Shapefile", "a .shx that can't be followed, so shapes are paired with rows in file order", Loses(AssumedShapefileOrder), Gdal(&["Shapefile: a .shx that isn't one"])),
     ("Shapefile", "memo and binary columns", Loses(DroppedColumn), Cases(&["Shapefile: a memo column"])),
     ("Shapefile", "a layer of a zip past the whole-read budget, beside layers that are read", Loses(DroppedOverLimit), Unchecked(BUDGET)),
+    ("Shapefile", "a .shp of a zip without its .dbf, beside layers that are read", Loses(DroppedFeature), Cases(&["Shapefile: a zip member without its .dbf"])),
+    ("Shapefile", "layers of a zip past the 32-layer limit", Loses(DroppedOverLimit), Unchecked(ZIP_LAYERS)),
     ("FileGDB", "heights or measures", Keeps, Cases(&["FileGDB: a height"])),
     ("FileGDB", "the measures of multipatches, and heights or measures that can't be read", Loses(DroppedZm), Unchecked(INVALID)),
     ("FileGDB", "polygon rings with no area", Loses(DroppedRing), Gdal(&["FileGDB: a ring with no area"])),
@@ -175,7 +177,7 @@ const SOURCES: &[(&str, (&str, &str), &[&str])] = &[
     ("Shapefile", data_src!("source/shp.rs"), &[]),
     ("Shapefile", data_src!("source/shp/index.rs"), &[]),
     ("Shapefile", data_src!("dbf.rs"), &[]),
-    ("Shapefile", data_src!("io.rs"), &["read_shapefile_readers_with_encoding", "shapefile_crs", "kept_unplaced_note", "nonfinite_note"]),
+    ("Shapefile", data_src!("io.rs"), &["read_shapefile_readers_with_encoding", "read_zip_source_with", "shapefile_crs", "kept_unplaced_note", "nonfinite_note"]),
     ("Shapefile", data_src!("source/mod.rs"), &["columns_note", "unread_dates_note", "null_text_note", "not_utf8_note"]),
     ("Shapefile", data_src!("sidecar.rs"), &["duplicates_read_note", "record_order_note"]),
     ("Shapefile", data_src!("loss.rs"), &["count_infinite_zm"]),

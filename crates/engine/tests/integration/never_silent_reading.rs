@@ -221,6 +221,13 @@ fn shapefile_zip_of(name: &[u8], ty: u8) -> Vec<u8> {
     rustgis_engine::data::zip::write(&entries).unwrap()
 }
 
+/// `zip` with a `lone.shp` added, which has no `.dbf`.
+fn with_lone_shp(zip: &[u8]) -> Vec<u8> {
+    let mut entries = rustgis_engine::data::zip::read(zip).unwrap();
+    entries.push(("lone.shp".into(), Vec::new()));
+    rustgis_engine::data::zip::write(&entries).unwrap()
+}
+
 /// Builds paired inputs, keeping sidecars specific to each input when their binary layout differs.
 pub(super) fn cases(fixture_dir: &std::path::Path) -> Vec<Case> {
     let point = r#"{"type":"Point","coordinates":[1,2]}"#;
@@ -887,6 +894,13 @@ pub(super) fn cases(fixture_dir: &std::path::Path) -> Vec<Case> {
             shapefile_zip("臺北101".as_bytes()),
             shapefile_zip(b"\xbb\x4f\xa5\x5f101"),
             Imported("text value isn't valid UTF-8"),
+        ),
+        case(
+            "Shapefile: a zip member without its .dbf",
+            "a.zip",
+            shapefile_zip(b"kept"),
+            with_lone_shp(&shapefile_zip(b"kept")),
+            Expect::Classified(LossCode::DroppedFeature, "skipped lone.shp (no .dbf beside it)"),
         ),
         case(
             "Shapefile: a memo column",

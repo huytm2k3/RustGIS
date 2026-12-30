@@ -9530,7 +9530,7 @@ fn read_zip_source_with<S: crate::zip::Source + ?Sized>(
     let mut skipped: Vec<String> = left_inside.into_inner();
     // Members and layers past [`MAX_ZIP_LAYERS`], with `LossCode::DroppedOverLimit`.
     let mut past_limit: Vec<String> = Vec::new();
-    // Text members that don't look like tables (a readme, say): said, but not a loss.
+    // Readmes and version notes, which hold no data: said, but not a loss.
     let mut not_tables: Vec<String> = Vec::new();
     // Shapefiles picked to be read in place but read from the archive, each with why.
     #[cfg(not(target_arch = "wasm32"))]
@@ -9816,7 +9816,14 @@ fn read_zip_source_with<S: crate::zip::Source + ?Sized>(
             let columns = delimited_text(&n, &b).map_or(0, |(text, _)| delimited_table_columns(&text));
             let readme = n.rsplit('/').next().is_some_and(|leaf| leaf.eq_ignore_ascii_case("readme.txt"));
             if columns == 0 || (columns == 1 && readme) {
-                not_tables.push(format!("{n} (not recognised as a data table; extract it and open separately to read as text)"));
+                let leaf = n.rsplit('/').next().unwrap_or(&n).to_ascii_lowercase();
+                let said = format!("{n} (not recognised as a data table; extract it and open separately to read as text)");
+                // Natural Earth ships a `….VERSION.txt` in every zip.
+                if readme || leaf.ends_with("version.txt") {
+                    not_tables.push(said)
+                } else {
+                    skipped.push(said)
+                }
                 continue;
             }
         }
@@ -10068,24 +10075,22 @@ fn read_zip_source_with<S: crate::zip::Source + ?Sized>(
         first.messages_mut().push(format!("{file_name}: encoding was ignored because the archive has no readable Shapefile or dBASE data"));
     }
     if let Some(first) = out.first_mut()
-        && !over_limit.is_empty()
-    {
-        let what = if over_limit_count == 1 { "member" } else { "members" };
-        first.messages_mut().push(crate::loss::Note::loss(
-            crate::loss::LossCode::DroppedOverLimit,
-            format!("{file_name}: skipped {over_limit_count} {what} past the size limit: {}", over_limit.join("; ")),
-        ));
-    }
-    if let Some(first) = out.first_mut()
         && !skipped.is_empty()
     {
         let said = format!("{file_name}: skipped {}", skipped.join("; "));
         first.messages_mut().push(crate::loss::Note::loss(crate::loss::LossCode::DroppedFeature, said));
     }
+    // One notice for both limits, which share a code.
+    let mut limited = Vec::new();
+    if !over_limit.is_empty() {
+        let what = if over_limit_count == 1 { "member" } else { "members" };
+        limited.push(format!("{over_limit_count} {what} past the size limit: {}", over_limit.join("; ")));
+    }
+    limited.extend(past_limit);
     if let Some(first) = out.first_mut()
-        && !past_limit.is_empty()
+        && !limited.is_empty()
     {
-        let said = format!("{file_name}: skipped {}", past_limit.join("; "));
+        let said = format!("{file_name}: skipped {}", limited.join("; "));
         first.messages_mut().push(crate::loss::Note::loss(crate::loss::LossCode::DroppedOverLimit, said));
     }
     if let Some(first) = out.first_mut()
@@ -19619,6 +19624,12 @@ mod tests {
             )]
         );
         entries.pop();
+        entries.push(("ne_10m.VERSION.txt".to_string(), Vec::new()));
+        assert!(codes(&entries).iter().all(|(loss, _)| loss.is_none()));
+        entries.pop();
+        entries.push(("data.txt".to_string(), Vec::new()));
+        assert_eq!(codes(&entries).iter().map(|(loss, _)| *loss).collect::<Vec<_>>(), [Some(DroppedFeature)]);
+        entries.pop();
         entries.push(csv(MAX_ZIP_LAYERS));
         entries.push(("lone.mid".to_string(), b"1\n".to_vec()));
         assert_eq!(
@@ -19822,6 +19833,15 @@ mod tests {
         assert_eq!(read.iter().map(|l| l.dataset.name.as_str()).collect::<Vec<_>>(), ["a", "c"]);
         let text = &read[0].report.messages.iter().find(|m| m.loss == Some(crate::loss::LossCode::DroppedOverLimit)).unwrap().text;
         assert!(text.contains("b.txt") && text.contains("left to expand from this archive"), "{text}");
+
+        // A member past the size limit and a layer past the layer limit share one notice.
+        let many: Vec<_> = (0..=MAX_ZIP_LAYERS + 1).map(|i| (format!("t{i:02}.csv"), b"id\n1\n".to_vec())).collect();
+        let both = patch_sizes(&crate::zip::write(&many).unwrap(), &[("t00.csv", 1033u32 << 20)]);
+        let read = read_zip_layers("many.zip", &both, &CsvOptions::default()).unwrap();
+        let notes: Vec<_> = read[0].report.messages.iter().filter(|m| m.loss == Some(crate::loss::LossCode::DroppedOverLimit)).collect();
+        assert_eq!(notes.len(), 1, "{:?}", read[0].report.messages);
+        let text = &notes[0].text;
+        assert!(text.contains("t00.csv") && text.contains("t33.csv (past the 32-layer limit)"), "{text}");
 
         // Per-file `max_bytes()` limit skips oversized non-gzip delimited tables while opening smaller ones.
         let big_rows = format!("id,name\n{}", "1,abcdef\n".repeat(32));
