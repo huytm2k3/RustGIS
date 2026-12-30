@@ -89,15 +89,19 @@ fn open(s: &mut Session, p: &Value) -> CmdResult {
 /// Opens the login a STAC entry's cube sends, as its preparation would, before the accounts it is
 /// bound to are recorded. A Zarr entry's preparation sends no web login.
 ///
-/// Only the address is looked at: this runs again as a read lands, when the map may have moved
-/// and the hosted list changed, and neither may turn away what was read for the area as it was.
-/// What `p` gets wrong is the command's to say.
+/// This runs again as a read lands, with what was read placed: nothing is left to open, and an
+/// entry gone from the hosted list by then mustn't turn that away. Only the address is looked
+/// at: what else `p` gets wrong is the preparation's to say.
 #[cfg(not(target_arch = "wasm32"))]
 fn open_login(s: &mut Session, p: &Value) -> Result<(), String> {
-    match entry_id(p).and_then(find) {
-        Ok(e) if matches!(e.source, Source::Stac { .. }) => super::stac::open_login(s, &json!({"url": e.url})),
-        _ => Ok(()),
+    if super::reads::peek::<Result<Opened, String>>(s, OPENING).is_some() {
+        return Ok(());
     }
+    let e = find(entry_id(p)?)?;
+    if matches!(e.source, Source::Stac { .. }) {
+        super::stac::open_login(s, &json!({"url": e.url}))?;
+    }
+    Ok(())
 }
 #[cfg(target_arch = "wasm32")]
 use super::reads::no_open as open_login;
@@ -376,14 +380,18 @@ mod tests {
     use super::*;
     use rustgis_analysis::control::{Control, install_progress};
 
-    /// It runs again as a read lands: an area the entry doesn't meet by then is not its concern.
+    /// A read lands for the entry it was prepared for, gone from the list by then or not; a fresh
+    /// request looks it up, and its area is the preparation's to check.
     #[cfg(not(target_arch = "wasm32"))]
     #[test]
-    fn the_login_step_does_not_look_at_the_area() {
+    fn a_landing_cube_does_not_look_its_entry_up_again() {
         let mut s = Session::new(crate::Project::default());
-        for p in [json!({"id": "bdc-mod13q1-ndvi", "bbox": [0, 0, 1, 1]}), json!({"id": "no-such-entry"})] {
-            assert_eq!(open_login(&mut s, &p), Ok(()), "{p}");
-        }
+        assert_eq!(open_login(&mut s, &json!({"id": "bdc-mod13q1-ndvi", "bbox": [0, 0, 1, 1]})), Ok(()));
+        let p = json!({"id": "no-such-entry"});
+        assert!(open_login(&mut s, &p).is_err());
+        let read = Err::<Opened, String>("what was read".into());
+        let why = super::super::reads::taking(&mut s, OPENING, read, |s| s.run("cube.open", &p)).unwrap_err();
+        assert_eq!(why, "what was read");
     }
 
     /// A catalogue's cube stops at each look at Cancel, between the cube and its licence too: what

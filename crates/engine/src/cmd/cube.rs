@@ -1749,12 +1749,13 @@ fn works_ahead(p: &Value) -> bool {
 /// it is bound to are recorded. The other cubes' preparations send no web login.
 #[cfg(not(target_arch = "wasm32"))]
 fn open_login(s: &mut Session, p: &Value) -> Result<(), String> {
-    if !works_ahead(p) {
+    // This runs again as a read lands, with what was read placed: nothing is left to open, and an
+    // entry gone from the hosted list by then mustn't turn that away.
+    let landing = [TRENDING, SUMMARISING].iter().any(|name| super::reads::peek::<Worked>(s, name).is_some());
+    if landing || !works_ahead(p) {
         return Ok(());
     }
-    // This runs again as a read lands: an entry gone from the hosted list by then mustn't turn
-    // away what was read, and one never there is the command's to say.
-    let Ok(p) = super::cube_catalog::with_entry(p) else { return Ok(()) };
+    let p = super::cube_catalog::with_entry(p)?;
     // The preparation's own choice (`layers` comes first); one it can't make is its to refuse.
     if matches!(cube_choice(s, &p), Ok(CubeChoice::Collection)) {
         super::stac::open_login(s, &p)?;
@@ -3658,12 +3659,19 @@ fn cube_inputs(input: &super::InputContext<'_>, p: &Value) -> Result<super::Inpu
 
 #[cfg(test)]
 mod tests {
-    /// It runs again as a read lands: a catalog entry gone by then is not its concern.
+    /// A trend or summary read for a catalog entry gone from the list by the time it lands is
+    /// still the one landed; a fresh request looks the entry up.
     #[cfg(not(target_arch = "wasm32"))]
     #[test]
-    fn the_login_step_leaves_a_missing_entry_to_the_command() {
+    fn a_landing_trend_does_not_look_its_entry_up_again() {
         let mut s = crate::Session::new(crate::Project::default());
-        assert_eq!(super::open_login(&mut s, &serde_json::json!({"cube": "no-such-entry"})), Ok(()));
+        let p = serde_json::json!({"cube": "no-such-entry", "stat": "mean"});
+        for (command, name) in [("cube.trend", super::TRENDING), ("cube.reduce", super::SUMMARISING)] {
+            assert!(super::open_login(&mut s, &p).is_err(), "{command}");
+            let read = super::Worked { made: Err("what was read".into()), said: Vec::new() };
+            let why = super::super::reads::taking(&mut s, name, read, |s| s.run(command, &p)).unwrap_err();
+            assert_eq!(why, "what was read", "{command}");
+        }
     }
 
     /// Things read one after another with callbacks (#3883): each placed in turn whether answered
