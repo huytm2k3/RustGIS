@@ -1740,7 +1740,6 @@ impl Worked {
 
 /// Whether a trend or summary asked for with `p` is worked out on a read's thread: not one the app
 /// already worked out (`ran`).
-#[cfg(not(target_arch = "wasm32"))]
 fn works_ahead(p: &Value) -> bool {
     p.get("ran").is_none_or(Value::is_null)
 }

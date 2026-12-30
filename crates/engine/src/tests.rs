@@ -51933,7 +51933,11 @@ fn service_and_cube_reads_on_their_thread_open_a_remembered_login() {
             q
         }),
     ] {
+        // cube.trend and cube.reduce declare no `connection`.
         for named in [false, true] {
+            if named && command.starts_with("cube.") {
+                continue;
+            }
             if named {
                 q["connection"] = json!(connection);
             }
@@ -51950,6 +51954,30 @@ fn service_and_cube_reads_on_their_thread_open_a_remembered_login() {
             assert!(!asked.is_empty() && asked.iter().all(|(_, sent)| *sent), "{command}, named {named}: {asked:?}");
         }
     }
+}
+
+/// `cube.open` of a STAC entry read on a thread opens a remembered login as it is asked too
+/// (#6425). Cancelled before it runs: the entry's API is a public one, which no test asks.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_cube_opened_on_its_thread_opens_a_remembered_login() {
+    use crate::cmd::reads::read_ahead;
+    let store: std::sync::Arc<dyn rustgis_data::secrets::SecretStore> = std::sync::Arc::new(rustgis_data::secrets::MemorySecrets::new());
+    let mut first = Session::new(Project::default());
+    first.database_logins.set_store(Some(store.clone()));
+    let catalog = first.run("cube.catalog", &json!({})).unwrap();
+    let entry = catalog["cubes"].as_array().unwrap().iter().find(|e| e["id"] == "bdc-mod13q1-ndvi").unwrap().clone();
+    let new = json!({"kind": "stac", "name": "Saved", "address": entry["url"], "auth": "header", "keyName": "X-Key"});
+    let connection = first.run("connection.new", &new).unwrap()["id"].as_str().unwrap().to_string();
+    first.run("connection.login", &json!({"id": connection, "apiKey": "RGSYNTH_cube_open_6425", "remember": true})).unwrap();
+    let mut s = Session::new(Project::default());
+    s.database_logins.set_store(Some(store.clone()));
+    s.connections.connections = first.connections.connections.clone();
+    let stop = rustgis_analysis::control::Control::new();
+    stop.cancel();
+    let read = read_ahead(&mut s, "cube.open", &json!({"id": entry["id"], "bbox": [-50, -10, -49, -9]}));
+    let why = read.and_then(|read| read.run(&stop)).err().expect("a cancelled read ran");
+    assert!(!why.contains("account changed") && crate::service_logins::logged_in(&s, &s.connections.connections[0]), "{why}");
 }
 
 /// A STAC search limited to a shape (`intersects`, from GeoJSON or the selected features, widened

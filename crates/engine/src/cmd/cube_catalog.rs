@@ -28,7 +28,8 @@ pub fn commands() -> Vec<C> {
         }).params(
             r#"{"id": an entry of cube.catalog (a JAXA Earth dataset's is "<dataset id>/<band>"), "bbox"?: [west, south, east, north] | "view" (a STAC entry's area, default the map's extent; a Zarr entry's variable is read whole, but an area given must meet the entry's), "start"?, "end"?: dates, both or neither (default: the entry's last full calendar year), "maxCloud"?: percent (a STAC entry's cloud cover cap; default the entry's), "range"?: [low, high] | "auto" (a STAC entry's values shown from black to white, in the band's units; default the entry's, or "auto" for one that gives none: the 2nd–98th percentiles of a sample of the files, as stac.addCube takes it), "name"?: text} → the cube on the map, following the time slider, as stac.addCube or layer.addZarr adds it (desktop); an entry with a credit (JAXA Earth's) puts it on the cube's tile layers and gives its collection's licence"#,
         )
-        .read_ahead(OPENING, true, open_ahead),
+        .read_ahead(OPENING, true, open_ahead)
+        .opens(open_login),
     ]
 }
 
@@ -83,6 +84,16 @@ fn open(s: &mut Session, p: &Value) -> CmdResult {
         return ahead?.land(s);
     }
     open_entry(s, &find(entry_id(p)?)?, p)
+}
+
+/// Opens the login a STAC entry's cube sends, as its preparation would, before the accounts it is
+/// bound to are recorded. A Zarr entry's preparation sends no web login.
+fn open_login(s: &mut Session, p: &Value) -> Result<(), String> {
+    let asked = Asked::of(s, &find(entry_id(p)?)?, p)?;
+    if !asked.zarr {
+        super::stac::open_login(s, &asked.params)?;
+    }
+    Ok(())
 }
 
 fn entry_id(p: &Value) -> Result<&str, String> {
