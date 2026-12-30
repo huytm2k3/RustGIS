@@ -329,6 +329,25 @@ fn a_streamed_projected_mask_can_be_filtered_by_area() {
     assert_eq!([0, 1, 2].map(|i| is_grey(&now[i])), [true; 3], "{plain:?}");
 }
 
+/// A mask filter measures a ring round a pole on the side its source says the polygon lies.
+#[test]
+fn a_streamed_mask_filter_keeps_the_side_its_polygons_lie_on() {
+    let (mut m, a, _) = photos();
+    let mut d = Dataset::new("Area", GeometryType::Polygon, vec![]);
+    // West along 70° N, so the polygon on its left is all the Earth south of it.
+    let round = [0.0, -60.0, -120.0, -180.0, 120.0, 60.0, 0.0].map(|lon| Coord::new(lon, 70.0)).to_vec();
+    let Geometry::Polygon(mut polys) = square(-40.0, -10.0) else { return };
+    polys.push(vec![round]);
+    d.push(Some(Geometry::Polygon(polys)), vec![]);
+    let mask = add_chunked(&mut m, d);
+    let l = m.layer_mut(mask).unwrap();
+    l.dataset.polygon_on_left = true;
+    (l.visible, l.definition_query) = (false, Some("area('km2') > 100000000".into()));
+    m.layer_mut(a).unwrap().tone = masked(true, 0.0);
+    let now = drawn(&mut m);
+    assert_eq!([0, 1, 2].map(|i| is_grey(&now[i])), [true; 3]);
+}
+
 /// A source drawn a chunk at a time, one feature each, that gives `ds` in its own system.
 struct Chunked {
     info: rustgis_data::source::SourceInfo,

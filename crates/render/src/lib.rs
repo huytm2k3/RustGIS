@@ -11526,6 +11526,8 @@ fn polygon_mask(
             let empty_of = |schema: &rustgis_data::Dataset| {
                 let mut empty = rustgis_data::Dataset::new(schema.name.clone(), schema.geometry_type, schema.fields.clone());
                 empty.crs = schema.crs;
+                // Which side of a ring round a pole `$area` measures.
+                empty.polygon_on_left = schema.polygon_on_left;
                 // An empty dataset takes any system.
                 let _ = empty.hold_in(crs);
                 empty
