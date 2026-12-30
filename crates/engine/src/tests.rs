@@ -51979,6 +51979,26 @@ fn a_cube_of_layers_leaves_a_remembered_login_unopened() {
     }
 }
 
+/// A `service.add` refused for its mask opens no remembered login first (#2530, #6425).
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_refused_mask_leaves_a_remembered_login_unopened() {
+    let store: std::sync::Arc<dyn rustgis_data::secrets::SecretStore> = std::sync::Arc::new(rustgis_data::secrets::MemorySecrets::new());
+    let mut first = Session::new(Project::default());
+    first.database_logins.set_store(Some(store.clone()));
+    let new = json!({"kind": "stac", "name": "Saved", "address": "http://127.0.0.1:9", "auth": "header", "keyName": "X-Key"});
+    let connection = first.run("connection.new", &new).unwrap()["id"].as_str().unwrap().to_string();
+    let login = json!({"id": connection, "apiKey": "RGSYNTH_mask_6425", "remember": true, "allowInsecure": true});
+    first.run("connection.login", &login).unwrap();
+    let mut s = world();
+    s.database_logins.set_store(Some(store.clone()));
+    s.connections.connections = first.connections.connections.clone();
+    let q = json!({"url": "http://127.0.0.1:9/wfs", "type": "wfs", "layer": "a", "mask": "Countries"});
+    let why = s.run("service.add", &q).unwrap_err();
+    assert!(why.contains("mask is only supported"), "{why}");
+    assert!(!crate::service_logins::logged_in(&s, &s.connections.connections[0]));
+}
+
 /// `cube.open` of a STAC entry read on a thread opens a remembered login as it is asked too
 /// (#6425). Cancelled before it runs: the entry's API is a public one, which no test asks.
 #[cfg(not(target_arch = "wasm32"))]

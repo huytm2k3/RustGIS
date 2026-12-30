@@ -49,8 +49,15 @@ fn open_login(s: &mut Session, p: &Value) -> Result<(), String> {
     crate::service_logins::request_params(s, owned.as_ref().unwrap_or(p)).map(drop)
 }
 
+/// `service.add`'s: a mask it can't draw is refused before a login is opened, as it refuses it.
+#[cfg(not(target_arch = "wasm32"))]
+fn open_add_login(s: &mut Session, p: &Value) -> Result<(), String> {
+    service_mask(s, p)?;
+    open_login(s, p)
+}
+
 #[cfg(target_arch = "wasm32")]
-use super::reads::no_open as open_login;
+use super::reads::{no_open as open_login, no_open as open_add_login};
 
 pub fn commands() -> Vec<C> {
     let mut commands = vec![
@@ -62,7 +69,7 @@ pub fn commands() -> Vec<C> {
         ),
         C::new("service.add", "Add Service Layer", "Home › Add", add).inputs(add_inputs).roles(&[]).effects(crate::policy::Effects::NONE.with(crate::policy::Effect::Network))
             .read_ahead("Add Service Layer", true, prepare_add)
-            .opens(open_login)
+            .opens(open_add_login)
             .params(
             r#"{"url": "as service.layers", "type"?, "layer": "the layer's name (service.layers lists them)", "name"?: text, "time"?: "a time-enabled WMS or WMTS layer: by default (or \"slider\", true) it follows the time slider, turned on with the layer's times when it is off; or one of its dates (2024-06-01), or \"default\" (false): its service's default", "text"?: "the capabilities document, when already fetched", "documents"?: "additional fetched documents, as service.layers", "source_url"?: "the listed layer's source_url", "describe"?: "a WCS coverage's DescribeCoverage document, when already fetched", "tiles"?: "an OGC API layer's tile template, when already read from its tileset (the app's)", "bbox"?: [west, south, east, north] | "view" | "full": a WCS coverage's area (the view by default); for a WFS, OGC API or ArcGIS feature layer, only the features that cross it (the whole layer, "full", by default), "where"?: "an ArcGIS feature layer's SQL where clause (1=1 when absent); combined with bbox and kept by every page; rejected clauses give an error", "connection"?: "the id of the saved web-service connection it comes from (connection.browse gives it): the layer records it, and is read with its login", "anonymous"?: bool (read without any saved login, S3 connection or implicit credentials), "scaled"?: bool (a raster answer, a GeoTIFF or a WCS coverage: its bands' scale and offset applied, so its values are in the units the file says they mean, true by default; false keeps the values as stored), "mask"?: "a polygon layer's name: a layer added as map tiles, such as a WMS, WMTS, OGC API map tiles or map service layer, is added already masked, as map.setTiles's mask; refused for any other layer; null or \"\" for none"}"#,
         ),
