@@ -144,13 +144,13 @@ fn bind_map(map: &mut Map, tables: Option<&HashMap<u32, u64>>) {
     for layer in map.layers.iter_mut().filter(|l| !l.joins.is_empty()) {
         for join in layer.joins.iter_mut().take(MAX_JOINS) {
             // A kind that isn't said leaves two ids to choose from, and 0 is no id.
-            let held = match join.from_table {
+            let read_from = match join.from_table {
                 Some(true) => tables,
                 Some(false) => Some(&layers),
                 None => None,
             };
             join.applied.bound = match join.from_id {
-                Some(id @ 1..) => held.and_then(|h| h.get(&id)).copied().unwrap_or(0),
+                Some(id @ 1..) => read_from.and_then(|h| h.get(&id)).copied().unwrap_or(0),
                 _ => 0,
             };
             // An id that names nothing is not kept: an offline area is never worked out to put
