@@ -8970,7 +8970,8 @@ fn is_licence_or_version_note(leaf: &str) -> bool {
 fn is_headed_note(leaf: &str, text: &str) -> bool {
     let stem = leaf.strip_suffix(".txt").unwrap_or(leaf);
     let mut lines = text.trim_start_matches('\u{feff}').lines().map(str::trim);
-    let heading = lines.next().unwrap_or_default().to_ascii_lowercase();
+    // The CSV reader skips blank lines before the header, so this does too.
+    let heading = lines.find(|line| !line.is_empty()).unwrap_or_default().to_ascii_lowercase();
     if heading.is_empty() || !stem.ends_with(&heading) {
         return false;
     }
@@ -19731,6 +19732,11 @@ mod tests {
         assert_eq!(layers.iter().find(|(ds, _)| ds.name == "notice").map(|(ds, _)| ds.features.len()), Some(2));
         let said: Vec<_> = layers.iter().flat_map(|(_, r)| r.messages.iter()).collect();
         assert!(said.len() == 1 && said[0].loss.is_none() && said[0].text.contains("LICENSE.txt"), "{said:?}");
+        // Blank lines before the heading don't make a prose note a table.
+        let zip = crate::zip::write(&[csv(0), ("NOTICE.txt".to_string(), b"\n\nNOTICE\nFree to use without warranty.\n".to_vec())]);
+        let layers = read_zip("x.zip", &zip.unwrap()).unwrap();
+        assert_eq!(layers.len(), 1);
+        assert!(layers[0].1.messages.iter().all(|m| m.loss.is_none()), "{:?}", layers[0].1.messages);
         // Without the matching heading, or without a sentence under it, it stays a table.
         // Quoted cells are a table even under a matching heading.
         for table in [
@@ -19741,6 +19747,7 @@ mod tests {
             b"notice\n\"New York\"\n\"Los Angeles\"\n",
             b"notice\n\"Road closed, use detour\"\n\"Water main work\"\n",
             b"notice\n\"Road closed.\nUse the detour.\"\n",
+            b"notice\n\"Road closed, use detour\"\nWater main work.\n",
         ] {
             let zip = crate::zip::write(&[("notice.txt".to_string(), table.to_vec())]).unwrap();
             assert_eq!(read_zip("x.zip", &zip).unwrap().len(), 1);
