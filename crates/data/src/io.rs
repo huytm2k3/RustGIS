@@ -8957,10 +8957,11 @@ fn read_zip_gpkg(
 }
 
 /// Whether the lowercase `.txt` name `leaf` is a licensing note or a version note (Natural Earth's
-/// `….VERSION.txt`, or its `ne_VERSION.txt`), which hold no data.
+/// `ne_….VERSION.txt`, or its `ne_VERSION.txt`), which hold no data.
 fn is_licence_or_version_note(leaf: &str) -> bool {
     let stem = leaf.strip_suffix(".txt").unwrap_or(leaf);
-    matches!(stem, "license" | "licence" | "copying" | "notice" | "version" | "ne_version") || stem.ends_with(".version")
+    matches!(stem, "license" | "licence" | "copying" | "notice" | "version" | "ne_version")
+        || (stem.starts_with("ne_") && stem.ends_with(".version"))
 }
 
 /// Whether `text`, which sniffs as a table of one column, is a note instead: a heading that the
@@ -8972,7 +8973,7 @@ fn is_headed_note(leaf: &str, text: &str) -> bool {
     let mut lines = text.trim_start_matches('\u{feff}').lines().map(str::trim);
     // The CSV reader skips blank lines before the header, so this does too.
     let heading = lines.find(|line| !line.is_empty()).unwrap_or_default().to_ascii_lowercase();
-    if heading.is_empty() || !stem.ends_with(&heading) {
+    if !matches!(heading.as_str(), "license" | "licence" | "copying" | "notice" | "version") || !stem.ends_with(&heading) {
         return false;
     }
     // A quoted cell, which may run over several lines, makes it a table.
@@ -19738,6 +19739,9 @@ mod tests {
         assert_eq!(layers.len(), 1);
         assert!(layers[0].1.messages.iter().all(|m| m.loss.is_none()), "{:?}", layers[0].1.messages);
         // Without the matching heading, or without a sentence under it, it stays a table.
+        // A heading that only ends the name, such as `on` in `version.txt`, is a column name.
+        let zip = crate::zip::write(&[("version.txt".to_string(), b"on\nHello there.\n".to_vec())]).unwrap();
+        assert_eq!(read_zip("x.zip", &zip).unwrap().len(), 1);
         // Quoted cells are a table even under a matching heading.
         for table in [
             &b"id\nNew York\n"[..],
@@ -19754,6 +19758,10 @@ mod tests {
         }
         // A suffix of another name doesn't make it a version note.
         entries.push(("stations_version.txt".to_string(), b"id,name\n1,a\x01b\n".to_vec()));
+        assert_eq!(codes(&entries).iter().map(|(loss, _)| *loss).collect::<Vec<_>>(), [Some(DroppedFeature)]);
+        entries.pop();
+        // Only Natural Earth's `ne_….VERSION.txt` is a version note by its suffix.
+        entries.push(("stations.version.txt".to_string(), b"id,name\n1,a\x01b\n".to_vec()));
         assert_eq!(codes(&entries).iter().map(|(loss, _)| *loss).collect::<Vec<_>>(), [Some(DroppedFeature)]);
         entries.pop();
         // A table with a header that a control character keeps from being read.
