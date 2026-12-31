@@ -119,8 +119,9 @@ fn details_not_kept(given: &Value, kept: &Value) -> Option<NoticeText> {
                 .keys()
                 .filter(|k| kept.get(k.as_str()).is_none())
                 .map(|k| {
-                    let mut name: String = k.chars().filter(|c| !c.is_control()).take(32).collect();
-                    if k.len() > 32 {
+                    let mut chars = k.chars().filter(|c| !c.is_control());
+                    let mut name: String = chars.by_ref().take(32).collect();
+                    if chars.next().is_some() {
                         name.push('…');
                     }
                     name

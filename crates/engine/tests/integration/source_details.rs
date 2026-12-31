@@ -46,4 +46,7 @@ fn a_cut_detail_name_is_marked() {
     let long = "k".repeat(40);
     let notices = said("sources.save", json!({long: "v"}));
     assert!(notices[0].contains(&format!("{}…", "k".repeat(32))), "{notices:?}");
+    // Over 32 bytes, so dropped, but short enough to be named whole.
+    let notices = said("sources.save", json!({"é".repeat(17): "v"}));
+    assert!(notices[0].contains(&"é".repeat(17)) && !notices[0].contains('…'), "{notices:?}");
 }
