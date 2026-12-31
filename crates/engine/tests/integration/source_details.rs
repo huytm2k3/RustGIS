@@ -1,12 +1,12 @@
 //! `sources.save` and `sources.favourite` say which of the details given they couldn't keep
 //! (#6402).
+use rustgis_engine::Project;
 use rustgis_engine::data::loss::LossCode;
-use rustgis_engine::{Project, Session};
 use serde_json::{Value, json};
 
 /// The `dropped.source-details` notices of one run of `command` with `extra`.
 fn said(command: &str, extra: Value) -> Vec<String> {
-    let mut s = Session::new(Project::default());
+    let mut s = crate::common::new_session(Project::default());
     let mark = s.notice_mark();
     s.run(command, &json!({"kind": "tiles", "address": "https://tiles.example/{z}/{x}/{y}.png", "extra": extra})).unwrap();
     s.notices_since(mark).iter().filter(|n| n.loss() == Some(LossCode::DroppedSourceDetails)).map(|n| n.text.clone()).collect()
