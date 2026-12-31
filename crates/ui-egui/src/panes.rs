@@ -900,11 +900,11 @@ fn filter_shows(q: &str, name: &str) -> bool {
 }
 
 /// Whether the Layers pane's `view` lists `layer` under the filter `q`: by its own name, or, in
-/// the drawing order view, by that of a group holding it (see [`layer_group_row`]).
+/// the drawing order view, by that of a group holding it (the rule of [`group_listed`]).
 fn layer_shows(m: &Map, view: LayersView, q: &str, layer: &Layer) -> bool {
     filter_shows(q, &layer.name)
-        || view == LayersView::DrawingOrder
-            && m.group_of(layer.id).is_some_and(|g| m.group_chain(g.id).iter().any(|g| filter_shows(q, &g.name)))
+        || (view == LayersView::DrawingOrder
+            && m.group_of(layer.id).is_some_and(|g| m.group_chain(g.id).iter().any(|g| filter_shows(q, &g.name))))
 }
 
 /// The Layers pane: the name filter and the view buttons, then the map's entry (right-click for
@@ -15028,6 +15028,16 @@ pub(crate) mod tests {
             reveal_in_filter(&mut app, id);
             assert_eq!(app.ui.layer_filter, "basemap", "it is in sight already");
         }
+        // Picked together: those in the group stay picked, one outside it is let go.
+        let rivers = layer(&app, "Rivers");
+        app.run("layer.select", json!({"layer": [rivers, countries, cities]})).unwrap();
+        follow_layer_filter(&mut app);
+        let mut picked = app.session.selected_layers();
+        picked.sort_unstable();
+        let mut listed = vec![countries, cities];
+        listed.sort_unstable();
+        assert_eq!(picked, listed);
+        app.run("layer.select", json!({"layer": cities})).unwrap();
         // The other views list layers by their own names only, so there it is out of sight.
         app.ui.layers_view = LayersView::DataSource;
         follow_layer_filter(&mut app);
