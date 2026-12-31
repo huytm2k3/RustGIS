@@ -8956,6 +8956,13 @@ fn read_zip_gpkg(
     Ok(out)
 }
 
+/// Whether the lowercase `.txt` name `leaf` is a licensing note or a version note (Natural Earth's
+/// `….VERSION.txt`, or `…_VERSION.txt`), which hold no data.
+fn is_licence_or_version_note(leaf: &str) -> bool {
+    let stem = leaf.strip_suffix(".txt").unwrap_or(leaf);
+    matches!(stem, "license" | "licence" | "copying" | "notice" | "version") || stem.ends_with(".version") || stem.ends_with("_version")
+}
+
 /// A text table has matching CSV records, or an identifier-only header for an empty table.
 /// Read records rather than counting separators: quoted commas and embedded newlines belong
 /// to cells. A one-line prose readme with punctuation isn't an empty GTFS table.
@@ -9535,7 +9542,7 @@ fn read_zip_source_with<S: crate::zip::Source + ?Sized>(
     // layers aren't known, and layers of members that were read.
     let mut not_read: Vec<String> = Vec::new();
     let mut past_limit: Vec<String> = Vec::new();
-    // Readmes and version notes, which hold no data: said, but not a loss.
+    // Readmes, licences and version notes, which hold no data: said, but not a loss.
     let mut not_tables: Vec<String> = Vec::new();
     // Shapefiles picked to be read in place but read from the archive, each with why.
     #[cfg(not(target_arch = "wasm32"))]
@@ -9823,8 +9830,7 @@ fn read_zip_source_with<S: crate::zip::Source + ?Sized>(
             if columns == 0 || (columns == 1 && readme) {
                 let leaf = leaf.to_ascii_lowercase();
                 let said = format!("{n} (not recognised as a data table; extract it and open separately to read as text)");
-                // Natural Earth ships a `….VERSION.txt` in every zip.
-                if readme || leaf == "version.txt" || leaf.ends_with(".version.txt") {
+                if readme || is_licence_or_version_note(&leaf) {
                     not_tables.push(said)
                 } else {
                     skipped.push(said)
@@ -19314,6 +19320,10 @@ mod tests {
         let layers = read_zip("mixed.zip", &crate::zip::write(&entries).unwrap()).unwrap();
         let said = layers[0].1.messages.texts().collect::<Vec<_>>().join(" | ");
         assert!(said.starts_with("mixed.zip: 1 File Geodatabase not read: county.gdb ("), "{said}");
+        entries.push(("roads.gdb/a00000001.gdbtable".into(), vec![0]));
+        let layers = read_zip("mixed.zip", &crate::zip::write(&entries).unwrap()).unwrap();
+        let said = layers[0].1.messages.texts().collect::<Vec<_>>().join(" | ");
+        assert!(said.starts_with("mixed.zip: 2 File Geodatabases not read: county.gdb; roads.gdb ("), "{said}");
     }
 
     #[test]
@@ -19659,9 +19669,12 @@ mod tests {
             )]
         );
         entries.pop();
-        entries.push(("ne_10m.VERSION.txt".to_string(), Vec::new()));
-        assert!(codes(&entries).iter().all(|(loss, _)| loss.is_none()));
-        entries.pop();
+        for note in ["ne_10m.VERSION.txt", "ne_VERSION.txt", "LICENSE.txt", "licence.txt", "COPYING.txt", "NOTICE.txt"] {
+            entries.push((note.to_string(), b"Free to use, with no warranty of any kind.\n".to_vec()));
+            let said = codes(&entries);
+            assert!(said.len() == 1 && said[0].0.is_none() && said[0].1.contains(note), "{said:?}");
+            entries.pop();
+        }
         entries.push(("data.txt".to_string(), Vec::new()));
         assert_eq!(codes(&entries).iter().map(|(loss, _)| *loss).collect::<Vec<_>>(), [Some(DroppedFeature)]);
         entries.pop();
