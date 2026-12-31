@@ -250,6 +250,13 @@ fn first_says_a_value_that_comes_out_as_no_data_and_keeps_its_cell() {
         assert_eq!(values(&m, 0), [None, Some(5.0), Some(6.0)]);
     });
     assert_eq!(said, ["first: 1 value(s) equal 0, the mosaic's no-data value (a's), and read as no-data"]);
+    // None of the values is the no-data value, so nothing is said.
+    let mut s =
+        session([tile("a", 0, 3, &[&[0.0, 0.0, 6.0]], Some(0.0), "Float32"), tile("b", 0, 3, &[&[4.0, 5.0, 0.5]], None, "Float32")]);
+    let said = losses(&mut s, LossCode::DroppedValue, |s| {
+        assert_eq!(values(&mosaic(s, &["a", "b"], "first"), 0), [Some(4.0), Some(5.0), Some(6.0)]);
+    });
+    assert!(said.is_empty(), "{said:?}");
 }
 
 /// An operator that isn't one is refused before any input is read, and none lifts the grid's rules.
