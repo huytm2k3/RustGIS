@@ -236,6 +236,22 @@ fn a_value_that_comes_out_as_no_data_is_said() {
     }
 }
 
+/// With first too: a later input's value equal to the first's no-data value keeps its cell, so no
+/// input after it fills it, and is said once with a count (#6402).
+#[test]
+fn first_says_a_value_that_comes_out_as_no_data_and_keeps_its_cell() {
+    let mut s = session([
+        tile("a", 0, 3, &[&[0.0, 0.0, 6.0]], Some(0.0), "Float32"),
+        tile("b", 0, 3, &[&[0.0, 5.0, 0.0]], None, "Float32"),
+        tile("c", 0, 3, &[&[9.0, 9.0, 9.0]], None, "Float32"),
+    ]);
+    let said = losses(&mut s, LossCode::DroppedValue, |s| {
+        let m = mosaic(s, &["a", "b", "c"], "first");
+        assert_eq!(values(&m, 0), [None, Some(5.0), Some(6.0)]);
+    });
+    assert_eq!(said, ["first: 1 value(s) equal 0, the mosaic's no-data value (a's), and read as no-data"]);
+}
+
 /// An operator that isn't one is refused before any input is read, and none lifts the grid's rules.
 #[test]
 fn an_unknown_operator_is_refused_and_the_grid_still_has_to_match() {
