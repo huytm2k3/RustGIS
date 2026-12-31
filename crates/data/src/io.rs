@@ -8963,6 +8963,16 @@ fn is_licence_or_version_note(leaf: &str) -> bool {
     matches!(stem, "license" | "licence" | "copying" | "notice" | "version" | "ne_version") || stem.ends_with(".version")
 }
 
+/// Whether `text`, which sniffs as a table of one column, is a note instead: a heading that the
+/// lowercase `.txt` name `leaf` ends with (`NOTICE` in `notice.txt`), over a line of several words.
+/// Anything else, such as rows of ids, stays a table.
+fn is_headed_note(leaf: &str, text: &str) -> bool {
+    let stem = leaf.strip_suffix(".txt").unwrap_or(leaf);
+    let mut lines = text.trim_start_matches('\u{feff}').lines().map(str::trim);
+    let heading = lines.next().unwrap_or_default().to_ascii_lowercase();
+    !heading.is_empty() && stem.ends_with(&heading) && lines.any(|line| line.contains(char::is_whitespace))
+}
+
 /// A text table has matching CSV records, or an identifier-only header for an empty table.
 /// Read records rather than counting separators: quoted commas and embedded newlines belong
 /// to cells. A one-line prose readme with punctuation isn't an empty GTFS table.
@@ -9830,10 +9840,7 @@ fn read_zip_source_with<S: crate::zip::Source + ?Sized>(
             let leaf = leaf.to_ascii_lowercase();
             let readme = leaf == "readme.txt";
             let note = is_licence_or_version_note(&leaf);
-            // A heading over sentences sniffs as a table of one column; rows of single words,
-            // such as ids, are a table whatever its name.
-            let sentences = text.lines().skip(1).any(|line| line.trim().contains(char::is_whitespace));
-            if columns == 0 || (columns == 1 && (readme || (note && sentences))) {
+            if columns == 0 || (columns == 1 && (readme || (note && is_headed_note(&leaf, &text)))) {
                 let said = format!("{n} (not recognised as a data table; extract it and open separately to read as text)");
                 if readme || note {
                     not_tables.push(said)
@@ -19702,11 +19709,21 @@ mod tests {
         let said = codes(&entries);
         assert!(said.len() == 1 && said[0].0.is_none() && said[0].1.contains("NOTICE.txt"), "{said:?}");
         entries.pop();
-        // A one-column table of ids is read, whatever its name.
-        let zip = crate::zip::write(&[csv(0), ("notice.txt".to_string(), b"id\n1\n2\n".to_vec())]).unwrap();
-        let layers = read_zip("x.zip", &zip).unwrap();
-        assert_eq!(layers.iter().map(|(ds, _)| ds.features.len()).collect::<Vec<_>>(), [2, 1]);
-        assert!(layers[0].1.messages.is_empty(), "{:?}", layers[0].1.messages);
+        // At the layer limit, a one-column table of ids named like a note is read whole, beside a
+        // prose note that is only named.
+        let mut full: Vec<_> = (0..MAX_ZIP_LAYERS - 1).map(csv).collect();
+        full.push(("notice.txt".to_string(), b"id\n1\n2\n".to_vec()));
+        full.push(("LICENSE.txt".to_string(), b"LICENSE\nAll rights reserved.\n".to_vec()));
+        let layers = read_zip("x.zip", &crate::zip::write(&full).unwrap()).unwrap();
+        assert_eq!(layers.len(), MAX_ZIP_LAYERS);
+        assert_eq!(layers.iter().find(|(ds, _)| ds.name == "notice").map(|(ds, _)| ds.features.len()), Some(2));
+        let said: Vec<_> = layers.iter().flat_map(|(_, r)| r.messages.iter()).collect();
+        assert!(said.len() == 1 && said[0].loss.is_none() && said[0].text.contains("LICENSE.txt"), "{said:?}");
+        // Without the matching heading, or without a sentence under it, it stays a table.
+        for table in [&b"id\nNew York\n"[..], b"notice\n1\n2\n"] {
+            let zip = crate::zip::write(&[("notice.txt".to_string(), table.to_vec())]).unwrap();
+            assert_eq!(read_zip("x.zip", &zip).unwrap().len(), 1);
+        }
         // A suffix of another name doesn't make it a version note.
         entries.push(("stations_version.txt".to_string(), b"id,name\n1,a\x01b\n".to_vec()));
         assert_eq!(codes(&entries).iter().map(|(loss, _)| *loss).collect::<Vec<_>>(), [Some(DroppedFeature)]);
