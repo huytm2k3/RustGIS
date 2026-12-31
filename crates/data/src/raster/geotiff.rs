@@ -3550,12 +3550,16 @@ fn encode(r: &Raster, band: usize, every: bool, out: &mut (impl std::io::Write +
     if r.bands.iter().any(|b| b.data.len() != (w as usize) * (h as usize)) {
         return Err(err(format!("a band of the raster doesn't hold its {w} × {h} values")));
     }
+    // A float raster's alpha is opaque at 1, a byte file's at 255.
+    let float_alpha = matches!(r.color, ColorHint::Rgb { alpha: true }) && super::alpha_max(&r.data_type) == 1.0;
     let bytes = |b: usize| -> Option<Vec<u8>> {
         let band = r.bands.get(b)?;
         // No-data pixels keep the no-data value, so the written GDAL_NODATA tag still matches.
         let nodata = r.nodata.map(|d| d as u8);
-        fits_bytes(r, b)
-            .then(|| band.data.iter().map(|v| if r.is_valid(*v) { v.clamp(0.0, 255.0) as u8 } else { nodata.unwrap_or(0) }).collect())
+        let scale = if float_alpha && b == 3 { 255.0 } else { 1.0 };
+        fits_bytes(r, b).then(|| {
+            band.data.iter().map(|v| if r.is_valid(*v) { (v * scale).clamp(0.0, 255.0) as u8 } else { nodata.unwrap_or(0) }).collect()
+        })
     };
     let rgb = matches!(r.color, ColorHint::Rgb { .. }) && r.bands.len() >= 3;
     // The image each branch below writes: `written` names the bands it writes as samples, whose
@@ -3642,6 +3646,8 @@ fn encode(r: &Raster, band: usize, every: bool, out: &mut (impl std::io::Write +
         }
     } else if rgb
         && (!written_bands(r, band).contains(&3) || fits_bytes(r, 3))
+        // With no-data 255, an opaque byte alpha would read back as no value: keep floats.
+        && !(float_alpha && r.nodata == Some(255.0))
         && (0..3).all(|b| fits_bytes(r, b))
         && !byte_holes()?
         && let (Some(red), Some(green), Some(blue)) = (bytes(0), bytes(1), bytes(2))
@@ -5234,6 +5240,27 @@ mod tests {
         let opaque = crate::raster::alpha_max(&back.data_type);
         assert_eq!((back.band_count(), &back.color), (2, &ColorHint::GrayAlpha));
         assert_eq!(back.bands[1].data.iter().map(|a| (a / opaque * 255.0).round()).collect::<Vec<_>>(), [255.0, 128.0, 255.0]);
+    }
+
+    /// A float raster's alpha is opaque at 1. Written as bytes, for whole-number colours, it is
+    /// opaque at 255, so the file is as see-through as the map draws the raster (#6402).
+    #[test]
+    fn float_alpha_written_as_bytes_keeps_its_opacity() {
+        let gt = GeoTransform { origin_x: 0.0, origin_y: 1.0, pixel_width: 1.0, pixel_height: -1.0 };
+        let opacity =
+            |r: &Raster, i: usize| ((r.bands[3].data[i] / crate::raster::alpha_max(&r.data_type)).clamp(0.0, 1.0) * 255.0).round();
+        // Opaque at 1, an alpha already on the byte scale (drawn opaque from 1 up), and a no-data
+        // value of 255, which an opaque byte alpha would be read as.
+        for (alpha, nodata) in [([1.0, 0.0, 1.0], None), ([255.0, 0.0, 128.0], None), ([1.0, 0.0, 1.0], Some(255.0))] {
+            let bands = vec![vec![10.0, 20.0, 30.0], vec![40.0; 3], vec![50.0; 3], alpha.to_vec()];
+            let r = Raster::new("rgba", 3, 1, bands, gt, Crs::LonLat, nodata, ColorHint::Rgb { alpha: true }, "Float32").unwrap();
+            let back = read(std::io::Cursor::new(write(&r, 0).unwrap()), "back").unwrap();
+            for i in 0..3 {
+                assert_eq!(back.bands[0].data[i], r.bands[0].data[i], "{alpha:?} {nodata:?}");
+                assert!(back.value(3, i as i64, 0).is_some(), "{alpha:?} {nodata:?}: {:?}", back.bands[3].data);
+                assert_eq!(opacity(&back, i), opacity(&r, i), "{alpha:?} {nodata:?}: {:?}", back.bands[3].data);
+            }
+        }
     }
 
     /// An alpha cell equal to the no-data value is no value, and stays one when written as floats:

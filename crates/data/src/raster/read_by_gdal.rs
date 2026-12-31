@@ -219,3 +219,20 @@ fn gdal_reads_every_system_colour_and_tile_we_write() {
     wrong.extend(written(&gray((520, 515), vec![cells], utm, None, PixelType::Float32), utm.1, false, ExportOptions::default()));
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
+
+/// A float colour raster with whole-number colours is written as bytes: its opaque alpha, 1, is
+/// GDAL's opaque 255.
+#[test]
+fn gdal_reads_a_float_alpha_written_as_bytes_as_opaque() {
+    if !super::gdal::test_runs().unwrap() {
+        return;
+    }
+    let utm = SYSTEMS[1];
+    let colours = |alpha: f32| vec![vec![10.0, 20.0], vec![40.0; 2], vec![50.0; 2], vec![alpha, 0.0]];
+    let of = |alpha, data_type| raster((2, 1), colours(alpha), utm, None, ColorHint::Rgb { alpha: true }, data_type);
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("float.tif");
+    std::fs::write(&path, geotiff::write(&of(1.0, PixelType::Float32), 0).unwrap()).unwrap();
+    let found = differences(&path, &of(255.0, PixelType::UInt8), utm.1, &[0, 1, 2, 3], PixelType::UInt8, None);
+    assert_eq!(found, Vec::<String>::new());
+}
