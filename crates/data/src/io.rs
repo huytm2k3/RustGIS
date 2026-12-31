@@ -8957,10 +8957,10 @@ fn read_zip_gpkg(
 }
 
 /// Whether the lowercase `.txt` name `leaf` is a licensing note or a version note (Natural Earth's
-/// `….VERSION.txt`, or `…_VERSION.txt`), which hold no data.
+/// `….VERSION.txt`, or its `ne_VERSION.txt`), which hold no data.
 fn is_licence_or_version_note(leaf: &str) -> bool {
     let stem = leaf.strip_suffix(".txt").unwrap_or(leaf);
-    matches!(stem, "license" | "licence" | "copying" | "notice" | "version") || stem.ends_with(".version") || stem.ends_with("_version")
+    matches!(stem, "license" | "licence" | "copying" | "notice" | "version" | "ne_version") || stem.ends_with(".version")
 }
 
 /// A text table has matching CSV records, or an identifier-only header for an empty table.
@@ -9402,10 +9402,10 @@ fn read_zip_source_with<S: crate::zip::Source + ?Sized>(
         false
     });
     let ctl_stems = ctl_stems.into_inner();
-    // A `.pbf` is read only as an OpenStreetMap extract (`.osm.pbf`): a vector tile set's
-    // `z/x/y.pbf` files aren't extracted at all.
     // The File Geodatabase folders of the archive, none of which is read.
     let geodatabases: std::cell::RefCell<std::collections::BTreeSet<String>> = Default::default();
+    // A `.pbf` is read only as an OpenStreetMap extract (`.osm.pbf`): a vector tile set's
+    // `z/x/y.pbf` files aren't extracted at all.
     // Members of formats read when added by themselves that aren't read from a zip, said: a zip
     // inside the zip, and a `.pbf` that isn't an extract (a service's page). A tile set's
     // `z/x/y.pbf` files are left out without a word. Names only.
@@ -9538,8 +9538,8 @@ fn read_zip_source_with<S: crate::zip::Source + ?Sized>(
     // Members that couldn't be read are skipped, and said in the first layer's report, with
     // `LossCode::DroppedFeature`.
     let mut skipped: Vec<String> = left_inside.into_inner();
-    // Past [`MAX_ZIP_LAYERS`], with `LossCode::DroppedOverLimit`: members never opened, whose
-    // layers aren't known, and layers of members that were read.
+    // Past [`MAX_ZIP_LAYERS`], with `LossCode::DroppedOverLimit`: members not read as layers,
+    // whose layers aren't known, and layers of members that were read.
     let mut not_read: Vec<String> = Vec::new();
     let mut past_limit: Vec<String> = Vec::new();
     // Readmes, licences and version notes, which hold no data: said, but not a loss.
@@ -9826,11 +9826,12 @@ fn read_zip_source_with<S: crate::zip::Source + ?Sized>(
         // Prose readmes aren't tables; optional empty GTFS tables still have headers.
         if ext_of(&n) == "txt" {
             let columns = delimited_text(&n, &b).map_or(0, |(text, _)| delimited_table_columns(&text));
-            let readme = n.rsplit('/').next().is_some_and(|leaf| leaf.eq_ignore_ascii_case("readme.txt"));
-            if columns == 0 || (columns == 1 && readme) {
-                let leaf = leaf.to_ascii_lowercase();
+            let leaf = leaf.to_ascii_lowercase();
+            // A heading over prose sniffs as a table of one column.
+            let prose = leaf == "readme.txt" || is_licence_or_version_note(&leaf);
+            if columns == 0 || (columns == 1 && prose) {
                 let said = format!("{n} (not recognised as a data table; extract it and open separately to read as text)");
-                if readme || is_licence_or_version_note(&leaf) {
+                if prose {
                     not_tables.push(said)
                 } else {
                     skipped.push(said)
@@ -19692,6 +19693,15 @@ mod tests {
             "{said:?}"
         );
         entries.truncate(entries.len() - 2);
+        // A heading over prose reads as one column, and is still prose, past the limit too.
+        entries.push(("NOTICE.txt".to_string(), b"NOTICE\nFree to use without warranty.\n".to_vec()));
+        let said = codes(&entries);
+        assert!(said.len() == 1 && said[0].0.is_none() && said[0].1.contains("NOTICE.txt"), "{said:?}");
+        entries.pop();
+        // A suffix of another name doesn't make it a version note.
+        entries.push(("stations_version.txt".to_string(), b"id,name\n1,a\x01b\n".to_vec()));
+        assert_eq!(codes(&entries).iter().map(|(loss, _)| *loss).collect::<Vec<_>>(), [Some(DroppedFeature)]);
+        entries.pop();
         // A table with a header that a control character keeps from being read.
         entries.push(("stations.txt".to_string(), b"id,name\n1,a\x01b\n".to_vec()));
         assert_eq!(codes(&entries).iter().map(|(loss, _)| *loss).collect::<Vec<_>>(), [Some(DroppedFeature)]);
