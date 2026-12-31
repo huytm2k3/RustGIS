@@ -967,10 +967,10 @@ fn block(r: &Raster, plan: &Plan, factor: usize, ox: usize, oy: usize, out: &mut
         return;
     }
     let alpha = plan.alpha.and_then(|a| r.bands.get(*plan.bands.get(a)?)).map(|b| b.data.as_slice());
-    // A float alpha written as whole numbers: 1 or more is opaque, so each is clamped before the
-    // mean, or a see-through cell beside an alpha of 255 would average to opaque.
-    let float_to_whole = plan.scale_alpha && !plan.sample.is_float() && super::alpha_max(&r.data_type) == 1.0;
-    let (least, most) = if float_to_whole { (0.0, 1.0) } else { (f32::NEG_INFINITY, f32::INFINITY) };
+    // A float alpha is opaque from 1 up, so each is clamped before the mean, or a see-through cell
+    // beside an alpha of 255 would average to opaque, whatever type the file holds.
+    let float_alpha = super::alpha_max(&r.data_type) == 1.0;
+    let (least, most) = if float_alpha { (0.0, 1.0) } else { (f32::NEG_INFINITY, f32::INFINITY) };
     for (s, (o, &b)) in out.iter_mut().zip(&plan.bands).enumerate() {
         let Some(data) = r.bands.get(b).map(|b| &b.data) else {
             *o = f32::NAN;
@@ -2713,17 +2713,23 @@ mod tests {
         }
     }
 
-    /// An overview's alpha is the mean of what is drawn: an alpha of 255 counts as opaque, 1.
+    /// An overview's alpha is the mean of what is drawn: an alpha of 255 counts as opaque, 1. So
+    /// too in a float file, kept where an opacity byte would be the no-data value.
     #[test]
     fn an_overview_averages_float_alpha_as_drawn() {
         let n = 514 * 2;
-        let alpha: Vec<f32> = (0..n).map(|i| if i % 2 == 0 { 255.0 } else { 0.0 }).collect();
-        let bands = vec![vec![10.0; n], vec![40.0; n], vec![50.0; n], alpha];
-        let r = utm(514, 2, bands, ColorHint::Rgb { alpha: true }, "Float32", None);
-        let mut decoder = Decoder::new(Cursor::new(write(&r, 0).unwrap())).unwrap();
-        decoder.next_image().unwrap();
-        let DecodingResult::U8(tile) = decoder.read_chunk(0).unwrap() else { panic!("byte samples") };
+        let overview = |opaque: f32, nodata| {
+            let alpha: Vec<f32> = (0..n).map(|i| if i % 2 == 0 { opaque } else { 0.0 }).collect();
+            let bands = vec![vec![10.0; n], vec![40.0; n], vec![50.0; n], alpha];
+            let r = utm(514, 2, bands, ColorHint::Rgb { alpha: true }, "Float32", nodata);
+            let mut decoder = Decoder::new(Cursor::new(write(&r, 0).unwrap())).unwrap();
+            decoder.next_image().unwrap();
+            decoder.read_chunk(0).unwrap()
+        };
+        let DecodingResult::U8(tile) = overview(255.0, None) else { panic!("byte samples") };
         assert_eq!(tile[..4], [10, 40, 50, 128]);
+        let DecodingResult::F32(tile) = overview(254.0, Some(255.0)) else { panic!("float samples") };
+        assert_eq!(tile[..4], [10.0, 40.0, 50.0, 0.5]);
     }
 
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
