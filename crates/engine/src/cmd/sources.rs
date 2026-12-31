@@ -2,6 +2,7 @@
 //! [`crate::sources`]). Lists only; adding a source is its own command's (`layer.addData`,
 //! `service.add`, `layer.addDatabase`…), as `sources.list` says for each kind.
 
+use crate::notice_text::NoticeText;
 use serde_json::{Value, json};
 
 use super::ps;
@@ -112,16 +113,22 @@ fn say_details_not_kept(s: &mut Session, given: &Value, kept: &Value) {
             let count = lost.len();
             let more = count.saturating_sub(NAMED);
             lost.truncate(NAMED);
-            let more = if more > 0 { format!(", and {more} more") } else { String::new() };
-            let what = if count == 1 { "detail" } else { "details" };
-            format!(
-                "{count} {what} of the data source not kept: {}{more}. A detail is text (at most 512 bytes) under a name of at most 32, never a password, key or token, and at most 8 are kept",
-                lost.join(", ")
+            let mut names = NoticeText::from(lost.join(", "));
+            if more > 0 {
+                names = NoticeText::format("{list}; {count} more", [("list", names), ("count", more.to_string().into())]);
+            }
+            NoticeText::format(
+                if count == 1 {
+                    "1 detail of the data source was not kept: {names}. A detail is short text under a short name, never a password, key or token, and at most 8 are kept."
+                } else {
+                    "{count} details of the data source were not kept: {names}. A detail is short text under a short name, never a password, key or token, and at most 8 are kept."
+                },
+                [("count", count.to_string().into()), ("names", names)],
             )
         }
-        _ => "The data source's details were not kept: \"extra\" is an object of text values".to_string(),
+        _ => NoticeText::term("The data source's details were not kept: \"extra\" is an object of text values."),
     };
-    s.notify_loss(rustgis_data::loss::LossCode::DroppedSourceDetails, crate::notice_text::NoticeText::Plain(text));
+    s.notify_loss(rustgis_data::loss::LossCode::DroppedSourceDetails, text);
 }
 
 fn favourite(s: &mut Session, p: &Value) -> CmdResult {
