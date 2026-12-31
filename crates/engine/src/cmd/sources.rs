@@ -82,13 +82,46 @@ fn keep(s: &mut Session, p: &Value, list: &str) -> CmdResult {
     let src = source(p)?;
     let before = s.sources.secrets_left_out();
     let replaced = s.sources.replaced_details();
+    let given = src.extra.clone();
     let kept = s.sources.keep(list, src)?;
+    say_details_not_kept(s, &given, &kept.extra);
     s.say_replaced_source_details(s.sources.replaced_details().saturating_sub(replaced));
     let left_out = s.sources.secrets_left_out().saturating_sub(before);
     if left_out > 0 {
         s.notify(crate::sources::secrets_notice(left_out), false);
     }
     Ok(shown(&kept))
+}
+
+/// Says which of the `given` details the source doesn't hold as `kept`, by name only: a value may
+/// be a secret.
+fn say_details_not_kept(s: &mut Session, given: &Value, kept: &Value) {
+    const NAMED: usize = 8;
+    let text = match given {
+        Value::Null => return,
+        Value::Object(o) => {
+            let mut lost: Vec<String> = o
+                .keys()
+                .filter(|k| kept.get(k.as_str()).is_none())
+                .map(|k| k.chars().filter(|c| !c.is_control()).take(32).collect())
+                .collect();
+            if lost.is_empty() {
+                return;
+            }
+            lost.sort();
+            let count = lost.len();
+            let more = count.saturating_sub(NAMED);
+            lost.truncate(NAMED);
+            let more = if more > 0 { format!(", and {more} more") } else { String::new() };
+            let what = if count == 1 { "detail" } else { "details" };
+            format!(
+                "{count} {what} of the data source not kept: {}{more}. A detail is text (at most 512 bytes) under a name of at most 32, never a password, key or token, and at most 8 are kept",
+                lost.join(", ")
+            )
+        }
+        _ => "The data source's details were not kept: \"extra\" is an object of text values".to_string(),
+    };
+    s.notify_loss(rustgis_data::loss::LossCode::DroppedSourceDetails, crate::notice_text::NoticeText::Plain(text));
 }
 
 fn favourite(s: &mut Session, p: &Value) -> CmdResult {
