@@ -9988,7 +9988,7 @@ fn read_zip_source_with<S: crate::zip::Source + ?Sized>(
     let picked = pick.is_some_and(|want| out.iter().any(|layer| layer.is_picked(want)));
     let gpkg_rasters = if picked { Vec::new() } else { cap(gpkg_rasters) };
     // Counted before the names are capped.
-    let skipped_count = skipped.len();
+    let skipped_count = skipped.len() + usize::from(geodatabase.get());
     let past_count = past_limit.len();
     let mut skipped = cap(skipped);
     let past_limit = cap(past_limit);
@@ -19289,6 +19289,15 @@ mod tests {
         let mixed = crate::zip::write(&entries).unwrap();
         let layers = read_zip("mixed.zip", &mixed).unwrap();
         assert!(layers[0].1.messages.iter().any(|m| m.contains(".gdb folder")));
+        // The geodatabase counts as one of the members skipped, beside others or alone.
+        assert!(layers[0].1.messages.iter().any(|m| m.contains("skipped 22 members: ")), "{:?}", layers[0].1.messages);
+        entries.truncate(2);
+        let layers = read_zip("mixed.zip", &crate::zip::write(&entries).unwrap()).unwrap();
+        assert!(
+            layers[0].1.messages.iter().any(|m| m.contains("skipped 1 member: File Geodatabase contents")),
+            "{:?}",
+            layers[0].1.messages
+        );
     }
 
     #[test]
