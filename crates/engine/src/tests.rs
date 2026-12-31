@@ -25,6 +25,8 @@ mod layout_page_noted;
 
 #[path = "tests/additive_blend.rs"]
 mod additive_blend;
+#[path = "tests/blend_tones.rs"]
+mod blend_tones;
 #[path = "tests/drop_shadow.rs"]
 mod drop_shadow;
 #[path = "tests/empty_group_order.rs"]
@@ -63,6 +65,10 @@ mod esri_packages;
 #[cfg(not(target_arch = "wasm32"))]
 #[path = "tests/grads_url.rs"]
 mod grads_url;
+
+#[cfg(not(target_arch = "wasm32"))]
+#[path = "tests/grads_grid.rs"]
+mod grads_grid;
 #[cfg(not(target_arch = "wasm32"))]
 #[path = "tests/layer_picks.rs"]
 mod layer_picks;
@@ -248,6 +254,8 @@ mod layout_empty_series;
 #[path = "tests/chlorophyll_and_gemi_indices.rs"]
 mod chlorophyll_and_gemi_indices;
 
+#[path = "tests/credit_passed_on.rs"]
+mod credit_passed_on;
 #[path = "tests/layout_page_scale.rs"]
 mod layout_page_scale;
 #[cfg(not(target_arch = "wasm32"))]
@@ -50463,6 +50471,7 @@ fn serve_ranged_files_with(
                 };
                 let (status, part) = match range.as_deref().and_then(|r| r.split_once('-')) {
                     Some(("", n)) => ("206 Partial Content", &body[body.len() - n.parse::<usize>().unwrap().min(body.len())..]),
+                    Some((a, _)) if a.parse::<usize>().unwrap() >= body.len() => ("416 Range Not Satisfiable", &body[..0]),
                     Some((a, b)) => {
                         ("206 Partial Content", &body[a.parse::<usize>().unwrap()..=b.parse::<usize>().unwrap().min(body.len() - 1)])
                     }

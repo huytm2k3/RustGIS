@@ -6,6 +6,7 @@ mod common;
 mod antimeridian_edit;
 mod change_notices;
 mod command_params;
+mod credit_passed_on;
 mod cut_reshape_trace;
 mod define_projection;
 mod field_time_zone;
@@ -20,6 +21,10 @@ mod measurement_units;
 mod move_shared_vertex;
 mod never_silent_reading;
 mod never_silent_roundtrip;
+#[cfg(not(target_arch = "wasm32"))]
+mod package_by_address;
+#[cfg(not(target_arch = "wasm32"))]
+mod package_text_case;
 mod planetary_export;
 mod polar_edits;
 mod portable_projects;
@@ -35,6 +40,7 @@ mod recovery_paths;
 mod snap_boxes;
 mod snapping_modes;
 mod snapping_point_types;
+mod source_details;
 #[path = "../common/symbology_dem.rs"]
 mod symbology_dem;
 mod table_selection;
