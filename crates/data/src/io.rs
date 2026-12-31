@@ -8971,9 +8971,18 @@ fn is_headed_note(leaf: &str, text: &str) -> bool {
     let stem = leaf.strip_suffix(".txt").unwrap_or(leaf);
     let mut lines = text.trim_start_matches('\u{feff}').lines().map(str::trim);
     let heading = lines.next().unwrap_or_default().to_ascii_lowercase();
-    !heading.is_empty()
-        && stem.ends_with(&heading)
-        && lines.any(|line| !line.starts_with('"') && line.contains(char::is_whitespace) && line.ends_with(['.', '!', '?']))
+    if heading.is_empty() || !stem.ends_with(&heading) {
+        return false;
+    }
+    // A quoted cell, which may run over several lines, makes it a table.
+    let mut sentence = false;
+    for line in lines {
+        if line.starts_with('"') {
+            return false;
+        }
+        sentence |= line.contains(char::is_whitespace) && line.ends_with(['.', '!', '?']);
+    }
+    sentence
 }
 
 /// A text table has matching CSV records, or an identifier-only header for an empty table.
@@ -19730,6 +19739,8 @@ mod tests {
             b"notice\nNew York\nLos Angeles\n",
             b"city\n\"New York\"\n\"Los Angeles\"\n",
             b"notice\n\"New York\"\n\"Los Angeles\"\n",
+            b"notice\n\"Road closed, use detour\"\n\"Water main work\"\n",
+            b"notice\n\"Road closed.\nUse the detour.\"\n",
         ] {
             let zip = crate::zip::write(&[("notice.txt".to_string(), table.to_vec())]).unwrap();
             assert_eq!(read_zip("x.zip", &zip).unwrap().len(), 1);
