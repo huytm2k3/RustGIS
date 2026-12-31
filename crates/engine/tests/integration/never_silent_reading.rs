@@ -228,6 +228,14 @@ fn with_lone_mid(zip: &[u8]) -> Vec<u8> {
     rustgis_engine::data::zip::write(&entries).unwrap()
 }
 
+/// A zip of `count` copies of one Shapefile, named `s00` on.
+fn shapefiles_zip(count: usize) -> Vec<u8> {
+    let one = rustgis_engine::data::zip::read(&shapefile_zip(b"kept")).unwrap();
+    let entries: Vec<_> =
+        (0..count).flat_map(|i| one.iter().map(move |(name, bytes)| (name.replacen('a', &format!("s{i:02}"), 1), bytes.clone()))).collect();
+    rustgis_engine::data::zip::write(&entries).unwrap()
+}
+
 /// Builds paired inputs, keeping sidecars specific to each input when their binary layout differs.
 pub(super) fn cases(fixture_dir: &std::path::Path) -> Vec<Case> {
     let point = r#"{"type":"Point","coordinates":[1,2]}"#;
@@ -901,6 +909,13 @@ pub(super) fn cases(fixture_dir: &std::path::Path) -> Vec<Case> {
             shapefile_zip(b"kept"),
             with_lone_mid(&shapefile_zip(b"kept")),
             Expect::Classified(LossCode::DroppedFeature, "skipped 1 member: lone.mid (no .mif beside it)"),
+        ),
+        case(
+            "Shapefile: a zip past the 32-layer limit",
+            "a.zip",
+            shapefiles_zip(32),
+            shapefiles_zip(33),
+            Expect::Classified(LossCode::DroppedOverLimit, "skipped 1 member not read past the 32-layer limit: s32.shp"),
         ),
         case(
             "Shapefile: a memo column",

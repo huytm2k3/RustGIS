@@ -9397,7 +9397,8 @@ fn read_zip_source_with<S: crate::zip::Source + ?Sized>(
     let ctl_stems = ctl_stems.into_inner();
     // A `.pbf` is read only as an OpenStreetMap extract (`.osm.pbf`): a vector tile set's
     // `z/x/y.pbf` files aren't extracted at all.
-    let geodatabase = std::cell::Cell::new(false);
+    // The File Geodatabase folders of the archive, none of which is read.
+    let geodatabases: std::cell::RefCell<std::collections::BTreeSet<String>> = Default::default();
     // Members of formats read when added by themselves that aren't read from a zip, said: a zip
     // inside the zip, and a `.pbf` that isn't an extract (a service's page). A tile set's
     // `z/x/y.pbf` files are left out without a word. Names only.
@@ -9417,8 +9418,10 @@ fn read_zip_source_with<S: crate::zip::Source + ?Sized>(
         if crate::progress::check().is_err() || only.as_ref().is_some_and(|o| !its_part(o)) {
             return false;
         }
-        if !is_resource_fork(n) && n.split('/').any(|part| part.to_ascii_lowercase().ends_with(".gdb")) {
-            geodatabase.set(true);
+        if !is_resource_fork(n)
+            && let Some(at) = n.split('/').position(|part| part.to_ascii_lowercase().ends_with(".gdb"))
+        {
+            geodatabases.borrow_mut().insert(n.split('/').take(at + 1).collect::<Vec<_>>().join("/"));
             return false;
         }
         let e = ext_of(n);
@@ -9528,7 +9531,9 @@ fn read_zip_source_with<S: crate::zip::Source + ?Sized>(
     // Members that couldn't be read are skipped, and said in the first layer's report, with
     // `LossCode::DroppedFeature`.
     let mut skipped: Vec<String> = left_inside.into_inner();
-    // Members and layers past [`MAX_ZIP_LAYERS`], with `LossCode::DroppedOverLimit`.
+    // Past [`MAX_ZIP_LAYERS`], with `LossCode::DroppedOverLimit`: members never opened, whose
+    // layers aren't known, and layers of members that were read.
+    let mut not_read: Vec<String> = Vec::new();
     let mut past_limit: Vec<String> = Vec::new();
     // Readmes and version notes, which hold no data: said, but not a loss.
     let mut not_tables: Vec<String> = Vec::new();
@@ -9571,7 +9576,7 @@ fn read_zip_source_with<S: crate::zip::Source + ?Sized>(
     let mut overlays_left: Vec<(String, usize)> = Vec::new();
     for n in shps {
         if held(&out) >= MAX_ZIP_LAYERS {
-            past_limit.push(n.clone());
+            not_read.push(n.clone());
             // Its `.dbf` goes with it, as a read one's does: it isn't a table of its own.
             if let Some(dbf) = take(&mut entries, &stem(&n), "dbf") {
                 if let Some(why) = crate::zip::over_limit(&dbf, inflated.get()) {
@@ -9831,7 +9836,7 @@ fn read_zip_source_with<S: crate::zip::Source + ?Sized>(
             if let Some(cpg) = cpg_entry {
                 check(&cpg)?;
             }
-            past_limit.push(n.clone());
+            not_read.push(n.clone());
             continue;
         }
         let plain = |reads: Vec<(Dataset, ReadReport)>| {
@@ -9988,10 +9993,12 @@ fn read_zip_source_with<S: crate::zip::Source + ?Sized>(
     let picked = pick.is_some_and(|want| out.iter().any(|layer| layer.is_picked(want)));
     let gpkg_rasters = if picked { Vec::new() } else { cap(gpkg_rasters) };
     // Counted before the names are capped.
-    let skipped_count = skipped.len() + usize::from(geodatabase.get());
+    let skipped_count = skipped.len();
+    let not_read_count = not_read.len();
     let past_count = past_limit.len();
     let mut skipped = cap(skipped);
     let past_limit = cap(past_limit);
+    let not_read = cap(not_read);
     let not_tables = cap(not_tables);
     let over_limit_count = over_limit.len();
     let over_limit = cap(over_limit);
@@ -10017,9 +10024,13 @@ fn read_zip_source_with<S: crate::zip::Source + ?Sized>(
         skipped.extend(unread_rasters.iter().cloned());
         skipped.extend(gpkg_rasters.iter().cloned());
     }
-    if geodatabase.get() {
-        skipped.push("File Geodatabase contents (unzip the archive and add the .gdb folder on the desktop)".into());
-    }
+    let geodatabases: Vec<String> = geodatabases.into_inner().into_iter().collect();
+    let geodatabases = (!geodatabases.is_empty()).then(|| {
+        let count = geodatabases.len();
+        let what = if count == 1 { "File Geodatabase" } else { "File Geodatabases" };
+        let names = cap(geodatabases).join("; ");
+        format!("{count} {what} not read: {names} (unzip the archive and add the .gdb folder on the desktop)")
+    });
     // One notice for every member's overlays, said with the layers or, when there are none, with
     // the refusal.
     let overlays = (!overlays_left.is_empty()).then(|| {
@@ -10030,6 +10041,8 @@ fn read_zip_source_with<S: crate::zip::Source + ?Sized>(
     });
     if out.is_empty() {
         let mut reasons = skipped;
+        reasons.extend(geodatabases);
+        reasons.extend(not_read);
         reasons.extend(past_limit);
         reasons.extend(not_tables);
         reasons.extend(over_limit);
@@ -10072,6 +10085,7 @@ fn read_zip_source_with<S: crate::zip::Source + ?Sized>(
         let what = if skipped_count == 1 { "member" } else { "members" };
         left_out.push(format!("skipped {skipped_count} {what}: {}", skipped.join("; ")));
     }
+    left_out.extend(geodatabases);
     left_out.extend(unread_rasters);
     if !gpkg_rasters.is_empty() {
         left_out.push(gpkg_rasters.join("; "));
@@ -10086,6 +10100,10 @@ fn read_zip_source_with<S: crate::zip::Source + ?Sized>(
     if !over_limit.is_empty() {
         let what = if over_limit_count == 1 { "member" } else { "members" };
         limited.push(format!("{over_limit_count} {what} past the size limit: {}", over_limit.join("; ")));
+    }
+    if !not_read.is_empty() {
+        let what = if not_read_count == 1 { "member" } else { "members" };
+        limited.push(format!("{not_read_count} {what} not read past the {MAX_ZIP_LAYERS}-layer limit: {}", not_read.join("; ")));
     }
     if !past_limit.is_empty() {
         let what = if past_count == 1 { "layer" } else { "layers" };
@@ -19289,15 +19307,13 @@ mod tests {
         let mixed = crate::zip::write(&entries).unwrap();
         let layers = read_zip("mixed.zip", &mixed).unwrap();
         assert!(layers[0].1.messages.iter().any(|m| m.contains(".gdb folder")));
-        // The geodatabase counts as one of the members skipped, beside others or alone.
-        assert!(layers[0].1.messages.iter().any(|m| m.contains("skipped 22 members: ")), "{:?}", layers[0].1.messages);
+        // Geodatabases are counted by folder, not among the other members skipped.
+        let said = layers[0].1.messages.texts().collect::<Vec<_>>().join(" | ");
+        assert!(said.contains("skipped 21 members: ") && said.contains("1 File Geodatabase not read: county.gdb ("), "{said}");
         entries.truncate(2);
         let layers = read_zip("mixed.zip", &crate::zip::write(&entries).unwrap()).unwrap();
-        assert!(
-            layers[0].1.messages.iter().any(|m| m.contains("skipped 1 member: File Geodatabase contents")),
-            "{:?}",
-            layers[0].1.messages
-        );
+        let said = layers[0].1.messages.texts().collect::<Vec<_>>().join(" | ");
+        assert!(said.starts_with("mixed.zip: 1 File Geodatabase not read: county.gdb ("), "{said}");
     }
 
     #[test]
@@ -19403,7 +19419,7 @@ mod tests {
         assert_eq!(limited.len(), MAX_ZIP_LAYERS);
         assert_eq!(
             limited[0].1.messages.texts().collect::<Vec<_>>(),
-            ["tables.zip: skipped 1 layer past the 32-layer limit: tables/table32.dbf"]
+            ["tables.zip: skipped 1 member not read past the 32-layer limit: tables/table32.dbf"]
         );
     }
 
@@ -19667,13 +19683,19 @@ mod tests {
         entries.push(("stations.txt".to_string(), b"id,name\n1,a\x01b\n".to_vec()));
         assert_eq!(codes(&entries).iter().map(|(loss, _)| *loss).collect::<Vec<_>>(), [Some(DroppedFeature)]);
         entries.pop();
+        entries.push(("z.gpkg".to_string(), b"never opened".to_vec()));
+        assert_eq!(
+            codes(&entries),
+            [(Some(DroppedOverLimit), "x.zip: skipped 1 member not read past the 32-layer limit: z.gpkg".to_string())]
+        );
+        entries.pop();
         entries.push(csv(MAX_ZIP_LAYERS));
         entries.push(("lone.mid".to_string(), b"1\n".to_vec()));
         assert_eq!(
             codes(&entries),
             [
                 (Some(DroppedFeature), "x.zip: skipped 1 member: lone.mid (no .mif beside it)".to_string()),
-                (Some(DroppedOverLimit), "x.zip: skipped 1 layer past the 32-layer limit: t32.csv".to_string()),
+                (Some(DroppedOverLimit), "x.zip: skipped 1 member not read past the 32-layer limit: t32.csv".to_string()),
             ]
         );
     }
@@ -19760,7 +19782,10 @@ mod tests {
         }
         let layers = read_zip("x.zip", &crate::zip::write(&shapefiles(MAX_ZIP_LAYERS + 2)).unwrap()).unwrap();
         assert_eq!(layers.len(), MAX_ZIP_LAYERS);
-        assert_eq!(layers[0].1.messages.texts().collect::<Vec<_>>(), ["x.zip: skipped 2 layers past the 32-layer limit: s32.shp; s33.shp"]);
+        assert_eq!(
+            layers[0].1.messages.texts().collect::<Vec<_>>(),
+            ["x.zip: skipped 2 members not read past the 32-layer limit: s32.shp; s33.shp"]
+        );
         let layers = read_zip("x.zip", &crate::zip::write(&shapefiles(MAX_ZIP_LAYERS)).unwrap()).unwrap();
         assert_eq!(layers.len(), MAX_ZIP_LAYERS);
         assert!(layers.iter().all(|(_, r)| r.messages.is_empty()), "{:?}", layers[0].1.messages);
@@ -19772,7 +19797,7 @@ mod tests {
         };
         let layers = read_zip("x.zip", &crate::zip::write(&mifs(MAX_ZIP_LAYERS + 1)).unwrap()).unwrap();
         assert_eq!(layers.len(), MAX_ZIP_LAYERS);
-        assert_eq!(layers[0].1.messages.texts().collect::<Vec<_>>(), ["x.zip: skipped 1 layer past the 32-layer limit: m32.mif"]);
+        assert_eq!(layers[0].1.messages.texts().collect::<Vec<_>>(), ["x.zip: skipped 1 member not read past the 32-layer limit: m32.mif"]);
         let layers = read_zip("x.zip", &crate::zip::write(&mifs(MAX_ZIP_LAYERS)).unwrap()).unwrap();
         assert!(layers.iter().all(|(_, r)| r.messages.is_empty()), "{:?}", layers[0].1.messages);
         // A damaged `.mid` beside a `.mif` past the limit is still checked: the archive is refused.
@@ -19899,7 +19924,7 @@ mod tests {
         assert_eq!(notes.len(), 1, "{:?}", read[0].report.messages);
         let text = &notes[0].text;
         assert!(text.contains("1 member past the size limit: big.csv"), "{text}");
-        assert!(text.contains("1 layer past the 32-layer limit: t32.csv"), "{text}");
+        assert!(text.contains("1 member not read past the 32-layer limit: t32.csv"), "{text}");
 
         // Corrupt small member alongside oversized member still fails the archive.
         let corrupt = patch_sizes(&wrong_crc(&gtfs, "stops.txt"), &[("stop_times.txt", 1033u32 << 20)]);

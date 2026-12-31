@@ -43,7 +43,7 @@ enum Check {
 use Check::{Cases, Gdal, Unchecked};
 
 /// Rows still without a case.
-const UNCHECKED: usize = 20;
+const UNCHECKED: usize = 19;
 
 /// Why rows have no case yet.
 const PARQUET: &str = "needs a binary fixture: RustGIS doesn't write it, and the GDAL CI installs has no Parquet driver";
@@ -82,7 +82,7 @@ const TABLE: &[(&str, &str, Does, Check)] = &[
     ("Shapefile", "memo and binary columns", Loses(DroppedColumn), Cases(&["Shapefile: a memo column"])),
     ("Shapefile", "a layer of a zip past the whole-read budget, beside layers that are read", Loses(DroppedOverLimit), Unchecked(BUDGET)),
     ("Shapefile", "a member of a zip that can't be read, such as a .mid without its .mif, beside layers that are read", Loses(DroppedFeature), Cases(&["Shapefile: a zip member that can't be read"])),
-    ("Shapefile", "layers of a zip past the 32-layer limit", Loses(DroppedOverLimit), Unchecked(ZIP_LAYERS)),
+    ("Shapefile", "layers of a zip past the 32-layer limit", Loses(DroppedOverLimit), Cases(&["Shapefile: a zip past the 32-layer limit"])),
     ("FileGDB", "heights or measures", Keeps, Cases(&["FileGDB: a height"])),
     ("FileGDB", "the measures of multipatches, and heights or measures that can't be read", Loses(DroppedZm), Unchecked(INVALID)),
     ("FileGDB", "polygon rings with no area", Loses(DroppedRing), Gdal(&["FileGDB: a ring with no area"])),
