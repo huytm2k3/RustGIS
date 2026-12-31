@@ -4366,6 +4366,7 @@ impl Tiles {
             })
             .collect();
         losses.extend(super::raster::loss_lines(credits));
+        losses.extend(super::raster::loss_lines(recoloured(&rs)?));
         let (channels, dropped_colours) = mosaic_rgb_channels(&rs, out.band_count());
         for (band, channel) in out.bands.iter_mut().zip(channels) {
             band.rgb_channel = channel;
@@ -4424,6 +4425,35 @@ fn first_wins(rs: &[Arc<Raster>], places: &[(usize, usize)], (w, h): (usize, usi
         }
     }
     Ok(bands)
+}
+
+/// The inputs after the first whose classes the mosaic, which keeps the first one's colour table or
+/// none, would not show in their own colours.
+fn recoloured(rs: &[Arc<Raster>]) -> Result<Vec<(String, rustgis_data::loss::Note)>, String> {
+    let table = |r: &Arc<Raster>| match &r.color {
+        ColorHint::Palette(colours) => Some(colours.clone()),
+        _ => None,
+    };
+    let kept = rs.first().and_then(table);
+    let mut found = Vec::new();
+    for r in rs.iter().skip(1) {
+        let Some(own) = table(r).filter(|own| kept.as_ref() != Some(own)) else { continue };
+        // Tables may differ only in entries the input has no cell of, as padded ones do.
+        let mut differs = kept.is_none();
+        for chunk in r.bands.first().map_or(&[][..], |b| b.data.as_slice()).chunks(MOSAIC_PIECE) {
+            if differs {
+                break;
+            }
+            rustgis_data::progress::check().map_err(|e| e.to_string())?;
+            differs = chunk.iter().any(|&v| r.is_valid(v) && own.get(v as usize) != kept.as_ref().and_then(|k| k.get(v as usize)));
+        }
+        if differs {
+            let text =
+                "its colour table differs from the first input's, which the mosaic keeps, so its classes aren't shown in their colours";
+            found.push((r.name.clone(), rustgis_data::loss::Note::loss(rustgis_data::loss::LossCode::DroppedColorTable, text)));
+        }
+    }
+    Ok(found)
 }
 
 /// About how many cells a mosaic copies between two looks at Cancel: whole rows, one at least.

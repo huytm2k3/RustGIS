@@ -17,6 +17,7 @@ mod map_system_places;
 #[path = "../common/map_system_scan.rs"]
 mod map_system_scan;
 mod measurement_units;
+mod mosaic_colour_tables;
 mod move_shared_vertex;
 mod never_silent_reading;
 mod never_silent_roundtrip;
