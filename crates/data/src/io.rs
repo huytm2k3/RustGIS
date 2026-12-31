@@ -8964,13 +8964,16 @@ fn is_licence_or_version_note(leaf: &str) -> bool {
 }
 
 /// Whether `text`, which sniffs as a table of one column, is a note instead: a heading that the
-/// lowercase `.txt` name `leaf` ends with (`NOTICE` in `notice.txt`), over an unquoted line of
-/// several words. Anything else, such as rows of ids or quoted cells, stays a table.
+/// lowercase `.txt` name `leaf` ends with (`NOTICE` in `notice.txt`), over an unquoted sentence:
+/// several words ending in a full stop, `!` or `?`. Anything else, such as rows of ids, place
+/// names or quoted cells, stays a table.
 fn is_headed_note(leaf: &str, text: &str) -> bool {
     let stem = leaf.strip_suffix(".txt").unwrap_or(leaf);
     let mut lines = text.trim_start_matches('\u{feff}').lines().map(str::trim);
     let heading = lines.next().unwrap_or_default().to_ascii_lowercase();
-    !heading.is_empty() && stem.ends_with(&heading) && lines.any(|line| !line.starts_with('"') && line.contains(char::is_whitespace))
+    !heading.is_empty()
+        && stem.ends_with(&heading)
+        && lines.any(|line| !line.starts_with('"') && line.contains(char::is_whitespace) && line.ends_with(['.', '!', '?']))
 }
 
 /// A text table has matching CSV records, or an identifier-only header for an empty table.
@@ -19724,6 +19727,7 @@ mod tests {
         for table in [
             &b"id\nNew York\n"[..],
             b"notice\n1\n2\n",
+            b"notice\nNew York\nLos Angeles\n",
             b"city\n\"New York\"\n\"Los Angeles\"\n",
             b"notice\n\"New York\"\n\"Los Angeles\"\n",
         ] {
