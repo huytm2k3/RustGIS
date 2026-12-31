@@ -825,8 +825,9 @@ pub fn follow_layer_filter(app: &mut RustGisApp) {
     // tabs never act on a layer out of sight), and is selected again once the filter shows it,
     // unless another layer was picked meanwhile.
     let q = filter_query(&app.ui.layer_filter);
+    let view = app.ui.layers_view;
     // Whether the filter shows layer `id` (None: the map has no such layer).
-    let shown = |s: &Session, id: u32| s.map().layer(id).map(|l| filter_shows(&q, &l.name));
+    let shown = |s: &Session, id: u32| s.map().layer(id).map(|l| layer_shows(s.map(), view, &q, l));
     // Layers picked together are the ones in sight too: a removal must not take one the filter hides.
     let picked = app.session.selected_layers();
     if picked.len() > 1 {
@@ -875,7 +876,8 @@ pub fn follow_layer_filter(app: &mut RustGisApp) {
 /// layer on the next frame (Show Me makes a step's layer active to open its symbology).
 pub fn reveal_in_filter(app: &mut RustGisApp, id: u32) {
     let q = filter_query(&app.ui.layer_filter);
-    if app.session.map().layer(id).is_some_and(|l| !filter_shows(&q, &l.name)) {
+    let (map, view) = (app.session.map(), app.ui.layers_view);
+    if map.layer(id).is_some_and(|l| !layer_shows(map, view, &q, l)) {
         app.ui.layer_filter.clear();
         app.ui.layer_filter_hid = None;
     }
@@ -895,6 +897,14 @@ fn filter_shows(q: &str, name: &str) -> bool {
     let fold = rustgis_engine::plugins::TreeNode::fold;
     // As typed only for a filter of accents alone, which the fold leaves nothing of.
     q.is_empty() || if fold(q).is_empty() { name.to_lowercase().contains(q) } else { fold(name).contains(q) }
+}
+
+/// Whether the Layers pane's `view` lists `layer` under the filter `q`: by its own name, or, in
+/// the drawing order view, by that of a group holding it (see [`layer_group_row`]).
+fn layer_shows(m: &Map, view: LayersView, q: &str, layer: &Layer) -> bool {
+    filter_shows(q, &layer.name)
+        || view == LayersView::DrawingOrder
+            && m.group_of(layer.id).is_some_and(|g| m.group_chain(g.id).iter().any(|g| filter_shows(q, &g.name)))
 }
 
 /// The Layers pane: the name filter and the view buttons, then the map's entry (right-click for
@@ -14998,6 +15008,33 @@ pub(crate) mod tests {
         let _ = app.run("map.new", json!({"name": "Second"}));
         follow_layer_filter(&mut app);
         assert_eq!((app.ui.layer_filter.as_str(), app.ui.layer_filter_hid), ("", None));
+    }
+
+    /// A layer listed because a group's name matches the filter stays active (#6402).
+    #[test]
+    fn a_layer_listed_by_its_groups_name_stays_active() {
+        let mut app = RustGisApp::with_sample();
+        let (countries, cities) = (layer(&app, "Countries"), layer(&app, "Cities"));
+        app.run("group.add", json!({"name": "Basemap", "layers": [countries]})).unwrap();
+        app.run("group.add", json!({"name": "Inner", "layers": [cities]})).unwrap();
+        app.run("group.setParent", json!({"group": "Inner", "parent": "Basemap"})).unwrap();
+        follow_layer_filter(&mut app);
+        app.ui.layer_filter = "basemap".into();
+        // In its group, or one further in.
+        for id in [countries, cities] {
+            app.run("layer.select", json!({"layer": id})).unwrap();
+            follow_layer_filter(&mut app);
+            assert_eq!((app.session.active_layer, app.ui.layer_filter_hid), (Some(id), None));
+            reveal_in_filter(&mut app, id);
+            assert_eq!(app.ui.layer_filter, "basemap", "it is in sight already");
+        }
+        // The other views list layers by their own names only, so there it is out of sight.
+        app.ui.layers_view = LayersView::DataSource;
+        follow_layer_filter(&mut app);
+        assert_eq!((app.session.active_layer, app.ui.layer_filter_hid), (None, Some(cities)));
+        app.ui.layers_view = LayersView::DrawingOrder;
+        follow_layer_filter(&mut app);
+        assert_eq!((app.session.active_layer, app.ui.layer_filter_hid), (Some(cities), None));
     }
 
     #[test]
