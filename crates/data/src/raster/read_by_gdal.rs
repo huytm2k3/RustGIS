@@ -232,9 +232,12 @@ fn gdal_reads_a_float_alpha_written_as_bytes_as_opaque() {
     let of = |alpha, data_type| raster((2, 1), colours(alpha), utm, None, ColorHint::Rgb { alpha: true }, data_type);
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("float.tif");
-    std::fs::write(&path, geotiff::write(&of(1.0, PixelType::Float32), 0).unwrap()).unwrap();
-    let found = differences(&path, &of(255.0, PixelType::UInt8), utm.1, &[0, 1, 2, 3], PixelType::UInt8, None);
-    assert_eq!(found, Vec::<String>::new());
+    let float = of(1.0, PixelType::Float32);
+    for file in [geotiff::write(&float, 0).unwrap(), cogwrite::write(&float, 0).unwrap()] {
+        std::fs::write(&path, file).unwrap();
+        let found = differences(&path, &of(255.0, PixelType::UInt8), utm.1, &[0, 1, 2, 3], PixelType::UInt8, None);
+        assert_eq!(found, Vec::<String>::new());
+    }
 }
 
 /// Compare every pixel with GDAL, then give the in-place decoder only the metadata and one chunk

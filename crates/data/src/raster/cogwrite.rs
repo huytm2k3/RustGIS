@@ -666,7 +666,7 @@ fn sample_of(r: &Raster, bands: &[usize]) -> Option<Sample> {
 
 /// `bands` of `r` as a colour image: red, green and blue first, the last one alpha with
 /// `has_alpha`.
-fn colour_plan(r: &Raster, bands: Vec<usize>, has_alpha: bool) -> Plan {
+fn colour_plan(r: &Raster, bands: Vec<usize>, has_alpha: bool) -> Result<Plan> {
     let color_bands = bands.get(..bands.len().saturating_sub(usize::from(has_alpha))).unwrap_or_default();
     let mut plan = Plan {
         sample: Sample::Float32,
@@ -682,10 +682,17 @@ fn colour_plan(r: &Raster, bands: Vec<usize>, has_alpha: bool) -> Plan {
     };
     // A float raster's alpha is opaque at 1: written as whole numbers, it moves to their scale.
     let float_alpha = has_alpha && super::alpha_max(&r.data_type) == 1.0;
-    let hits_no_data = float_alpha && bands.last().is_some_and(|a| alpha_byte_hits_no_data(r, *a));
     // An alpha band that can't share the colour bands' type keeps its place in a float file rather
     // than being dropped.
-    if let Some(sample) = sample_of(r, color_bands).filter(|s| !hits_no_data && (!has_alpha || sample_of(r, &bands) == Some(*s))) {
+    let mut whole = sample_of(r, color_bands).filter(|s| !has_alpha || sample_of(r, &bands) == Some(*s));
+    if whole.is_some()
+        && float_alpha
+        && let Some(a) = bands.last()
+        && alpha_byte_hits_no_data(r, *a)?
+    {
+        whole = None;
+    }
+    if let Some(sample) = whole {
         let nodata = int_nodata(r, if sample == Sample::UInt8 { 255.0 } else { 65_535.0 });
         // Pixels with no value need a way to say so: alpha (see-through, in tile_samples), or a
         // no-data value the samples hold. Otherwise they are written as floats, with NaN.
@@ -696,7 +703,7 @@ fn colour_plan(r: &Raster, bands: Vec<usize>, has_alpha: bool) -> Plan {
         }
     }
     plan.bands = bands;
-    plan
+    Ok(plan)
 }
 
 fn plan_inner(r: &Raster, band: usize, probe_steps: bool) -> Result<Plan> {
@@ -706,13 +713,16 @@ fn plan_inner(r: &Raster, band: usize, probe_steps: bool) -> Result<Plan> {
         // A fourth band is alpha only when the raster says so (RGB and near-infrared isn't).
         let has_alpha = r.bands.len() >= 4 && matches!(r.color, ColorHint::Rgb { alpha: true });
         let rgbi = r.bands.len() == 4 && !has_alpha;
-        return Ok(colour_plan(r, (0..if has_alpha || rgbi { 4 } else { 3 }).collect(), has_alpha));
+        return colour_plan(r, (0..if has_alpha || rgbi { 4 } else { 3 }).collect(), has_alpha);
     }
     if matches!(r.color, ColorHint::GrayAlpha) && r.bands.len() >= 2 {
         // As [`colour_plan`]: a float alpha moves to the whole numbers' scale.
         let float_alpha = super::alpha_max(&r.data_type) == 1.0;
-        let hits_no_data = float_alpha && alpha_byte_hits_no_data(r, 1);
-        let sample = sample_of(&[0, 1]).filter(|_| !hits_no_data).unwrap_or(Sample::Float32);
+        let mut whole = sample_of(&[0, 1]);
+        if whole.is_some() && float_alpha && alpha_byte_hits_no_data(r, 1)? {
+            whole = None;
+        }
+        let sample = whole.unwrap_or(Sample::Float32);
         let max = if sample == Sample::UInt8 { 255.0 } else { 65_535.0 };
         let nodata = if sample.is_float() { r.nodata } else { int_nodata(max) };
         return Ok(Plan {
@@ -957,6 +967,10 @@ fn block(r: &Raster, plan: &Plan, factor: usize, ox: usize, oy: usize, out: &mut
         return;
     }
     let alpha = plan.alpha.and_then(|a| r.bands.get(*plan.bands.get(a)?)).map(|b| b.data.as_slice());
+    // A float alpha written as whole numbers: 1 or more is opaque, so each is clamped before the
+    // mean, or a see-through cell beside an alpha of 255 would average to opaque.
+    let float_to_whole = plan.scale_alpha && !plan.sample.is_float() && super::alpha_max(&r.data_type) == 1.0;
+    let (least, most) = if float_to_whole { (0.0, 1.0) } else { (f32::NEG_INFINITY, f32::INFINITY) };
     for (s, (o, &b)) in out.iter_mut().zip(&plan.bands).enumerate() {
         let Some(data) = r.bands.get(b).map(|b| &b.data) else {
             *o = f32::NAN;
@@ -972,12 +986,16 @@ fn block(r: &Raster, plan: &Plan, factor: usize, ox: usize, oy: usize, out: &mut
                 // An alpha with no value is see-through: it counts as 0 and stays in the mean, so
                 // a block half of it comes out half opaque, not opaque.
                 let is_alpha = plan.alpha == Some(s);
-                let v = if is_alpha && !r.is_valid(v) { 0.0 } else { v };
+                let v = match (is_alpha, r.is_valid(v)) {
+                    (false, _) => v,
+                    (true, true) => v.clamp(least, most),
+                    (true, false) => 0.0,
+                };
                 if !is_alpha && !valid_in(s, v) {
                     continue;
                 }
                 let k = match arow {
-                    Some(a) => a.get(i).copied().filter(|a| r.is_valid(*a)).map_or(0.0, f64::from),
+                    Some(a) => a.get(i).copied().filter(|a| r.is_valid(*a)).map_or(0.0, |a| f64::from(a.clamp(least, most))),
                     None => 1.0,
                 };
                 sum += f64::from(v) * k;
@@ -1985,7 +2003,7 @@ pub fn write_file_rgb(r: &Raster, bands: &[usize], path: &Path) -> Result<CogInf
         return Err(err("a colour image needs three bands of the raster, or four with its alpha"));
     }
     check_placed(r)?;
-    write_file_with(path, |w| write_plan_to(r, &colour_plan(r, bands.to_vec(), bands.len() > 3), Flavour::Auto, w))
+    write_file_with(path, |w| write_plan_to(r, &colour_plan(r, bands.to_vec(), bands.len() > 3)?, Flavour::Auto, w))
 }
 
 /// [`write_file`] with explicit pixel-type / NoData options.
@@ -2695,6 +2713,19 @@ mod tests {
         }
     }
 
+    /// An overview's alpha is the mean of what is drawn: an alpha of 255 counts as opaque, 1.
+    #[test]
+    fn an_overview_averages_float_alpha_as_drawn() {
+        let n = 514 * 2;
+        let alpha: Vec<f32> = (0..n).map(|i| if i % 2 == 0 { 255.0 } else { 0.0 }).collect();
+        let bands = vec![vec![10.0; n], vec![40.0; n], vec![50.0; n], alpha];
+        let r = utm(514, 2, bands, ColorHint::Rgb { alpha: true }, "Float32", None);
+        let mut decoder = Decoder::new(Cursor::new(write(&r, 0).unwrap())).unwrap();
+        decoder.next_image().unwrap();
+        let DecodingResult::U8(tile) = decoder.read_chunk(0).unwrap() else { panic!("byte samples") };
+        assert_eq!(tile[..4], [10, 40, 50, 128]);
+    }
+
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
     enum Refuse {
         Write(usize),
@@ -2740,7 +2771,7 @@ mod tests {
     #[test]
     fn an_empty_colour_selection_with_alpha_has_no_bands() {
         let r = utm(1, 1, vec![vec![0.0]], ColorHint::Gray, "UInt8", None);
-        assert!(colour_plan(&r, Vec::new(), true).bands.is_empty());
+        assert!(colour_plan(&r, Vec::new(), true).unwrap().bands.is_empty());
     }
 
     /// Bands picked for a colour image go in the order given, the fourth as alpha, and one may be

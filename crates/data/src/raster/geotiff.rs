@@ -3374,9 +3374,17 @@ pub(super) fn opacity_byte(a: f32) -> u8 {
 
 /// Whether an opacity of float band `alpha`, written as a byte, is the raster's no-data value and
 /// so would read back as no value.
-pub(super) fn alpha_byte_hits_no_data(r: &Raster, alpha: usize) -> bool {
-    let Some((nodata, band)) = r.nodata.zip(r.bands.get(alpha)) else { return false };
-    band.data.iter().any(|a| r.is_valid(*a) && f64::from(opacity_byte(*a)) == nodata)
+pub(super) fn alpha_byte_hits_no_data(r: &Raster, alpha: usize) -> Result<bool> {
+    // Only a whole byte can be hit, so most rasters need no look at the band.
+    let byte = |n: &f64| (0.0..=255.0).contains(n) && n.fract() == 0.0;
+    let Some((nodata, band)) = r.nodata.filter(byte).zip(r.bands.get(alpha)) else { return Ok(false) };
+    for chunk in band.data.chunks(1 << 20) {
+        crate::progress::check()?;
+        if chunk.iter().any(|a| r.is_valid(*a) && f64::from(opacity_byte(*a)) == nodata) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 /// Whether band `b` is written as bytes: whole numbers within 0–255 (or no valid pixels at all),
@@ -3675,9 +3683,9 @@ fn encode(r: &Raster, band: usize, every: bool, out: &mut (impl std::io::Write +
         }
     } else if rgb
         && (!written_bands(r, band).contains(&3) || fits_bytes(r, 3))
-        // An alpha byte equal to no-data would read back as no value: keep floats.
-        && !(float_alpha && alpha_byte_hits_no_data(r, 3))
         && (0..3).all(|b| fits_bytes(r, b))
+        // An alpha byte equal to no-data would read back as no value: keep floats.
+        && !(float_alpha && alpha_byte_hits_no_data(r, 3)?)
         && !byte_holes()?
         && let (Some(red), Some(green), Some(blue)) = (bytes(0), bytes(1), bytes(2))
     {
