@@ -9825,13 +9825,17 @@ fn read_zip_source_with<S: crate::zip::Source + ?Sized>(
         let b = inflate(&entry)?;
         // Prose readmes aren't tables; optional empty GTFS tables still have headers.
         if ext_of(&n) == "txt" {
-            let columns = delimited_text(&n, &b).map_or(0, |(text, _)| delimited_table_columns(&text));
+            let text = delimited_text(&n, &b).map(|(text, _)| text).unwrap_or_default();
+            let columns = delimited_table_columns(&text);
             let leaf = leaf.to_ascii_lowercase();
-            // A heading over prose sniffs as a table of one column.
-            let prose = leaf == "readme.txt" || is_licence_or_version_note(&leaf);
-            if columns == 0 || (columns == 1 && prose) {
+            let readme = leaf == "readme.txt";
+            let note = is_licence_or_version_note(&leaf);
+            // A heading over sentences sniffs as a table of one column; rows of single words,
+            // such as ids, are a table whatever its name.
+            let sentences = text.lines().skip(1).any(|line| line.trim().contains(char::is_whitespace));
+            if columns == 0 || (columns == 1 && (readme || (note && sentences))) {
                 let said = format!("{n} (not recognised as a data table; extract it and open separately to read as text)");
-                if prose {
+                if readme || note {
                     not_tables.push(said)
                 } else {
                     skipped.push(said)
@@ -19698,6 +19702,11 @@ mod tests {
         let said = codes(&entries);
         assert!(said.len() == 1 && said[0].0.is_none() && said[0].1.contains("NOTICE.txt"), "{said:?}");
         entries.pop();
+        // A one-column table of ids is read, whatever its name.
+        let zip = crate::zip::write(&[csv(0), ("notice.txt".to_string(), b"id\n1\n2\n".to_vec())]).unwrap();
+        let layers = read_zip("x.zip", &zip).unwrap();
+        assert_eq!(layers.iter().map(|(ds, _)| ds.features.len()).collect::<Vec<_>>(), [2, 1]);
+        assert!(layers[0].1.messages.is_empty(), "{:?}", layers[0].1.messages);
         // A suffix of another name doesn't make it a version note.
         entries.push(("stations_version.txt".to_string(), b"id,name\n1,a\x01b\n".to_vec()));
         assert_eq!(codes(&entries).iter().map(|(loss, _)| *loss).collect::<Vec<_>>(), [Some(DroppedFeature)]);
