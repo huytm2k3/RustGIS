@@ -625,7 +625,7 @@ struct Plan {
     /// Grey with 0 as white ([`Raster::white_is_zero`]).
     white_is_zero: bool,
     /// Rescale alpha to an integer sample's opaque value: for an explicit `dataType` or `noData`
-    /// ([`plan_with`]), and for a float raster's alpha ([`colour_plan`]); otherwise the default
+    /// ([`plan_with`]), and for a float raster's colour or grey alpha; otherwise the default
     /// keeps alpha as it was written before.
     scale_alpha: bool,
 }
@@ -709,7 +709,10 @@ fn plan_inner(r: &Raster, band: usize, probe_steps: bool) -> Result<Plan> {
         return Ok(colour_plan(r, (0..if has_alpha || rgbi { 4 } else { 3 }).collect(), has_alpha));
     }
     if matches!(r.color, ColorHint::GrayAlpha) && r.bands.len() >= 2 {
-        let sample = sample_of(&[0, 1]).unwrap_or(Sample::Float32);
+        // As [`colour_plan`]: a float alpha moves to the whole numbers' scale.
+        let float_alpha = super::alpha_max(&r.data_type) == 1.0;
+        let hits_no_data = float_alpha && alpha_byte_hits_no_data(r, 1);
+        let sample = sample_of(&[0, 1]).filter(|_| !hits_no_data).unwrap_or(Sample::Float32);
         let max = if sample == Sample::UInt8 { 255.0 } else { 65_535.0 };
         let nodata = if sample.is_float() { r.nodata } else { int_nodata(max) };
         return Ok(Plan {
@@ -722,7 +725,7 @@ fn plan_inner(r: &Raster, band: usize, probe_steps: bool) -> Result<Plan> {
             categorical: false,
             stepped: false,
             white_is_zero: r.white_is_zero,
-            scale_alpha: false,
+            scale_alpha: float_alpha && !sample.is_float(),
         });
     }
     let b = r.bands.get(band).ok_or_else(|| err(format!("the raster has no band {}", band + 1)))?;
@@ -2681,6 +2684,13 @@ mod tests {
             for i in 0..3 {
                 assert_eq!(back.bands[0].data[i], r.bands[0].data[i], "{alpha:?} {nodata:?}");
                 assert_eq!(opacity(&back, i), opacity(&r, i), "{alpha:?} {nodata:?}");
+            }
+            // Grey with alpha is planned apart from colour.
+            let r = utm(3, 1, vec![vec![10.0, 20.0, 30.0], alpha.to_vec()], ColorHint::GrayAlpha, "Float32", nodata);
+            let back = geotiff::read(Cursor::new(write(&r, 0).unwrap()), "back").unwrap();
+            let opaque = crate::raster::alpha_max(&back.data_type);
+            for (i, a) in alpha.iter().enumerate() {
+                assert_eq!((back.bands[1].data[i] / opaque * 255.0).round(), (a.min(1.0) * 255.0).round(), "grey {alpha:?} {nodata:?}");
             }
         }
     }
