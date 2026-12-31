@@ -8964,13 +8964,13 @@ fn is_licence_or_version_note(leaf: &str) -> bool {
 }
 
 /// Whether `text`, which sniffs as a table of one column, is a note instead: a heading that the
-/// lowercase `.txt` name `leaf` ends with (`NOTICE` in `notice.txt`), over a line of several words.
-/// Anything else, such as rows of ids, stays a table.
+/// lowercase `.txt` name `leaf` ends with (`NOTICE` in `notice.txt`), over an unquoted line of
+/// several words. Anything else, such as rows of ids or quoted cells, stays a table.
 fn is_headed_note(leaf: &str, text: &str) -> bool {
     let stem = leaf.strip_suffix(".txt").unwrap_or(leaf);
     let mut lines = text.trim_start_matches('\u{feff}').lines().map(str::trim);
     let heading = lines.next().unwrap_or_default().to_ascii_lowercase();
-    !heading.is_empty() && stem.ends_with(&heading) && lines.any(|line| line.contains(char::is_whitespace))
+    !heading.is_empty() && stem.ends_with(&heading) && lines.any(|line| !line.starts_with('"') && line.contains(char::is_whitespace))
 }
 
 /// A text table has matching CSV records, or an identifier-only header for an empty table.
@@ -19720,7 +19720,13 @@ mod tests {
         let said: Vec<_> = layers.iter().flat_map(|(_, r)| r.messages.iter()).collect();
         assert!(said.len() == 1 && said[0].loss.is_none() && said[0].text.contains("LICENSE.txt"), "{said:?}");
         // Without the matching heading, or without a sentence under it, it stays a table.
-        for table in [&b"id\nNew York\n"[..], b"notice\n1\n2\n"] {
+        // Quoted cells are a table even under a matching heading.
+        for table in [
+            &b"id\nNew York\n"[..],
+            b"notice\n1\n2\n",
+            b"city\n\"New York\"\n\"Los Angeles\"\n",
+            b"notice\n\"New York\"\n\"Los Angeles\"\n",
+        ] {
             let zip = crate::zip::write(&[("notice.txt".to_string(), table.to_vec())]).unwrap();
             assert_eq!(read_zip("x.zip", &zip).unwrap().len(), 1);
         }
