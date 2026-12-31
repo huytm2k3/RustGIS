@@ -81,7 +81,7 @@ const TABLE: &[(&str, &str, Does, Check)] = &[
     ("Shapefile", "a .shx that can't be followed, so shapes are paired with rows in file order", Loses(AssumedShapefileOrder), Gdal(&["Shapefile: a .shx that isn't one"])),
     ("Shapefile", "memo and binary columns", Loses(DroppedColumn), Cases(&["Shapefile: a memo column"])),
     ("Shapefile", "a layer of a zip past the whole-read budget, beside layers that are read", Loses(DroppedOverLimit), Unchecked(BUDGET)),
-    ("Shapefile", "a .shp of a zip without its .dbf, beside layers that are read", Loses(DroppedFeature), Cases(&["Shapefile: a zip member without its .dbf"])),
+    ("Shapefile", "a member of a zip that can't be read, such as a .mid without its .mif, beside layers that are read", Loses(DroppedFeature), Cases(&["Shapefile: a zip member that can't be read"])),
     ("Shapefile", "layers of a zip past the 32-layer limit", Loses(DroppedOverLimit), Unchecked(ZIP_LAYERS)),
     ("FileGDB", "heights or measures", Keeps, Cases(&["FileGDB: a height"])),
     ("FileGDB", "the measures of multipatches, and heights or measures that can't be read", Loses(DroppedZm), Unchecked(INVALID)),

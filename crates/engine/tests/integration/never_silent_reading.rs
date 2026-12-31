@@ -221,10 +221,10 @@ fn shapefile_zip_of(name: &[u8], ty: u8) -> Vec<u8> {
     rustgis_engine::data::zip::write(&entries).unwrap()
 }
 
-/// `zip` with a `lone.shp` added, which has no `.dbf`.
-fn with_lone_shp(zip: &[u8]) -> Vec<u8> {
+/// `zip` with a `lone.mid` added, which has no `.mif`.
+fn with_lone_mid(zip: &[u8]) -> Vec<u8> {
     let mut entries = rustgis_engine::data::zip::read(zip).unwrap();
-    entries.push(("lone.shp".into(), Vec::new()));
+    entries.push(("lone.mid".into(), b"1\n".to_vec()));
     rustgis_engine::data::zip::write(&entries).unwrap()
 }
 
@@ -896,11 +896,11 @@ pub(super) fn cases(fixture_dir: &std::path::Path) -> Vec<Case> {
             Imported("text value isn't valid UTF-8"),
         ),
         case(
-            "Shapefile: a zip member without its .dbf",
+            "Shapefile: a zip member that can't be read",
             "a.zip",
             shapefile_zip(b"kept"),
-            with_lone_shp(&shapefile_zip(b"kept")),
-            Expect::Classified(LossCode::DroppedFeature, "skipped lone.shp (no .dbf beside it)"),
+            with_lone_mid(&shapefile_zip(b"kept")),
+            Expect::Classified(LossCode::DroppedFeature, "skipped 1 member: lone.mid (no .mif beside it)"),
         ),
         case(
             "Shapefile: a memo column",
