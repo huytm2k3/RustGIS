@@ -9816,10 +9816,10 @@ fn read_zip_source_with<S: crate::zip::Source + ?Sized>(
             let columns = delimited_text(&n, &b).map_or(0, |(text, _)| delimited_table_columns(&text));
             let readme = n.rsplit('/').next().is_some_and(|leaf| leaf.eq_ignore_ascii_case("readme.txt"));
             if columns == 0 || (columns == 1 && readme) {
-                let leaf = n.rsplit('/').next().unwrap_or(&n).to_ascii_lowercase();
+                let leaf = leaf.to_ascii_lowercase();
                 let said = format!("{n} (not recognised as a data table; extract it and open separately to read as text)");
                 // Natural Earth ships a `….VERSION.txt` in every zip.
-                if readme || leaf.ends_with("version.txt") {
+                if readme || leaf == "version.txt" || leaf.ends_with(".version.txt") {
                     not_tables.push(said)
                 } else {
                     skipped.push(said)
@@ -19640,6 +19640,20 @@ mod tests {
         entries.push(("data.txt".to_string(), Vec::new()));
         assert_eq!(codes(&entries).iter().map(|(loss, _)| *loss).collect::<Vec<_>>(), [Some(DroppedFeature)]);
         entries.pop();
+        // A name that only ends like a version note is a data member.
+        entries.push(("conversion.txt".to_string(), b"id,name\n1,a\x01b\n".to_vec()));
+        assert_eq!(codes(&entries).iter().map(|(loss, _)| *loss).collect::<Vec<_>>(), [Some(DroppedFeature)]);
+        entries.pop();
+        // Skipped members and unread rasters share one notice.
+        entries.push(("lone.mid".to_string(), b"1\n".to_vec()));
+        entries.push(("scan.tif".to_string(), b"II*\0".to_vec()));
+        let said = codes(&entries);
+        assert_eq!(said.len(), 1, "{said:?}");
+        assert!(
+            said[0].0 == Some(DroppedFeature) && said[0].1.contains("skipped 1 member: lone.mid") && said[0].1.contains("scan.tif"),
+            "{said:?}"
+        );
+        entries.truncate(entries.len() - 2);
         // A table with a header that a control character keeps from being read.
         entries.push(("stations.txt".to_string(), b"id,name\n1,a\x01b\n".to_vec()));
         assert_eq!(codes(&entries).iter().map(|(loss, _)| *loss).collect::<Vec<_>>(), [Some(DroppedFeature)]);
