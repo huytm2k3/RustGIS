@@ -3349,6 +3349,18 @@ fn as_area(keys: &[u16]) -> Vec<u16> {
     keys
 }
 
+/// The byte a float file's alpha `a`, opaque at 1, is drawn with.
+pub(super) fn opacity_byte(a: f32) -> u8 {
+    (a.clamp(0.0, 1.0) * 255.0).round() as u8
+}
+
+/// Whether an opacity of float band `alpha`, written as a byte, is the raster's no-data value and
+/// so would read back as no value.
+pub(super) fn alpha_byte_hits_no_data(r: &Raster, alpha: usize) -> bool {
+    let Some((nodata, band)) = r.nodata.zip(r.bands.get(alpha)) else { return false };
+    band.data.iter().any(|a| r.is_valid(*a) && f64::from(opacity_byte(*a)) == nodata)
+}
+
 /// Whether band `b` is written as bytes: whole numbers within 0–255 (or no valid pixels at all),
 /// and a no-data value that is one too. A colour band's statistics leave out the cells its alpha
 /// draws see-through (#1810), so those cells' values are looked at too: a file is written in the
@@ -3556,10 +3568,9 @@ fn encode(r: &Raster, band: usize, every: bool, out: &mut (impl std::io::Write +
         let band = r.bands.get(b)?;
         // No-data pixels keep the no-data value, so the written GDAL_NODATA tag still matches.
         let nodata = r.nodata.map(|d| d as u8);
-        let scale = if float_alpha && b == 3 { 255.0 } else { 1.0 };
-        fits_bytes(r, b).then(|| {
-            band.data.iter().map(|v| if r.is_valid(*v) { (v * scale).clamp(0.0, 255.0) as u8 } else { nodata.unwrap_or(0) }).collect()
-        })
+        let scaled = float_alpha && b == 3;
+        let byte = |v: f32| if scaled { opacity_byte(v) } else { v.clamp(0.0, 255.0) as u8 };
+        fits_bytes(r, b).then(|| band.data.iter().map(|v| if r.is_valid(*v) { byte(*v) } else { nodata.unwrap_or(0) }).collect())
     };
     let rgb = matches!(r.color, ColorHint::Rgb { .. }) && r.bands.len() >= 3;
     // The image each branch below writes: `written` names the bands it writes as samples, whose
@@ -3646,8 +3657,8 @@ fn encode(r: &Raster, band: usize, every: bool, out: &mut (impl std::io::Write +
         }
     } else if rgb
         && (!written_bands(r, band).contains(&3) || fits_bytes(r, 3))
-        // With no-data 255, an opaque byte alpha would read back as no value: keep floats.
-        && !(float_alpha && r.nodata == Some(255.0))
+        // An alpha byte equal to no-data would read back as no value: keep floats.
+        && !(float_alpha && alpha_byte_hits_no_data(r, 3))
         && (0..3).all(|b| fits_bytes(r, b))
         && !byte_holes()?
         && let (Some(red), Some(green), Some(blue)) = (bytes(0), bytes(1), bytes(2))

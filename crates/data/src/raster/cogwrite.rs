@@ -41,7 +41,7 @@ use std::io::{Seek, SeekFrom, Write};
 use std::ops::Range;
 use std::path::Path;
 
-use super::geotiff::{GeoKeys, fits_bytes, geo_keys};
+use super::geotiff::{GeoKeys, alpha_byte_hits_no_data, fits_bytes, geo_keys};
 use super::{ColorHint, Raster};
 use crate::capped::Limit;
 use crate::{DataError, Result};
@@ -624,8 +624,9 @@ struct Plan {
     stepped: bool,
     /// Grey with 0 as white ([`Raster::white_is_zero`]).
     white_is_zero: bool,
-    /// Rescale alpha to an integer sample's opaque value: only for an explicit `dataType` or
-    /// `noData` ([`plan_with`]); the default keeps alpha as it was written before.
+    /// Rescale alpha to an integer sample's opaque value: for an explicit `dataType` or `noData`
+    /// ([`plan_with`]), and for a float raster's alpha ([`colour_plan`]); otherwise the default
+    /// keeps alpha as it was written before.
     scale_alpha: bool,
 }
 
@@ -679,16 +680,19 @@ fn colour_plan(r: &Raster, bands: Vec<usize>, has_alpha: bool) -> Plan {
         scale_alpha: false,
         bands: Vec::new(),
     };
+    // A float raster's alpha is opaque at 1: written as whole numbers, it moves to their scale.
+    let float_alpha = has_alpha && super::alpha_max(&r.data_type) == 1.0;
+    let hits_no_data = float_alpha && bands.last().is_some_and(|a| alpha_byte_hits_no_data(r, *a));
     // An alpha band that can't share the colour bands' type keeps its place in a float file rather
     // than being dropped.
-    if let Some(sample) = sample_of(r, color_bands).filter(|s| !has_alpha || sample_of(r, &bands) == Some(*s)) {
+    if let Some(sample) = sample_of(r, color_bands).filter(|s| !hits_no_data && (!has_alpha || sample_of(r, &bands) == Some(*s))) {
         let nodata = int_nodata(r, if sample == Sample::UInt8 { 255.0 } else { 65_535.0 });
         // Pixels with no value need a way to say so: alpha (see-through, in tile_samples), or a
         // no-data value the samples hold. Otherwise they are written as floats, with NaN.
         let n = r.width as usize * r.height as usize;
         let holes = color_bands.iter().any(|b| r.bands.get(*b).is_some_and(|band| band.stats.count < n));
         if has_alpha || !holes || nodata.is_some() {
-            (plan.sample, plan.nodata) = (sample, nodata);
+            (plan.sample, plan.nodata, plan.scale_alpha) = (sample, nodata, float_alpha);
         }
     }
     plan.bands = bands;
@@ -2663,6 +2667,22 @@ mod tests {
     fn utm(w: u32, h: u32, bands: Vec<Vec<f32>>, color: ColorHint, data_type: &str, nodata: Option<f64>) -> Raster {
         let gt = GeoTransform { origin_x: 500_000.0, origin_y: 4_000_000.0, pixel_width: 30.0, pixel_height: -30.0 };
         Raster::new("t", w, h, bands, gt, Crs::from_epsg(32617).unwrap(), nodata, color, data_type).unwrap()
+    }
+
+    /// The default COG moves a float alpha to the bytes' scale, as the untiled writer does (#6402).
+    #[test]
+    fn a_float_alpha_keeps_its_opacity() {
+        for (alpha, nodata) in [([1.0, 0.0, 1.0], None), ([255.0, 0.0, 128.0], None), ([1.0, 0.0, 1.0], Some(255.0))] {
+            let bands = vec![vec![10.0, 20.0, 30.0], vec![40.0; 3], vec![50.0; 3], alpha.to_vec()];
+            let r = utm(3, 1, bands, ColorHint::Rgb { alpha: true }, "Float32", nodata);
+            let back = geotiff::read(Cursor::new(write(&r, 0).unwrap()), "back").unwrap();
+            let opacity =
+                |r: &Raster, i: usize| ((r.bands[3].data[i] / crate::raster::alpha_max(&r.data_type)).clamp(0.0, 1.0) * 255.0).round();
+            for i in 0..3 {
+                assert_eq!(back.bands[0].data[i], r.bands[0].data[i], "{alpha:?} {nodata:?}");
+                assert_eq!(opacity(&back, i), opacity(&r, i), "{alpha:?} {nodata:?}");
+            }
+        }
     }
 
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
