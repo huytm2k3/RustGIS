@@ -1252,6 +1252,11 @@ fn warp_plan_of(p: &Value, r: &Arc<Raster>) -> Result<(WarpPlan, Option<String>,
         None | Some(Value::Null) => None,
         Some(v) => Some(v.as_str().filter(|t| is_tif(t)).ok_or("path is a *.tif or *.tiff file")?.to_string()),
     };
+    // Looked at here, before the warp and again as it lands, which is before the file is put in place.
+    #[cfg(not(target_arch = "wasm32"))]
+    if let Some(path) = &path {
+        refuse_old_sidecar(path)?;
+    }
     // A cloud-optimised file unless `cog` says a plain one; it is the file's, so it needs a path.
     let cog = cog_of(p)?;
     if path.is_none() && p.get("cog").is_some_and(|v| !v.is_null()) {
@@ -1368,6 +1373,23 @@ fn refuse_fitted(s: &Session, p: &Value, layer: &str) -> Result<(), String> {
     if turned && p.get("transform").is_none_or(Value::is_null) && p.get("points").is_some_and(|v| !v.is_null()) {
         return Err(format!(
             "{layer} is turned: its points are in the file's pixels, so give a transform (the fit starts again from the file), or turn it back to 0 with raster.moveScan"
+        ));
+    }
+    Ok(())
+}
+
+/// Refuses to write a GeoTIFF where an `.aux.xml` sidecar is already: it would override what is written
+/// when the file is opened again, as `raster.project` refuses it.
+#[cfg(not(target_arch = "wasm32"))]
+fn refuse_old_sidecar(path: &str) -> Result<(), String> {
+    use rustgis_data::raster::pam;
+    let revision = pam::Revision::of(std::path::Path::new(path)).map_err(|e| {
+        let error = super::exports::io_error(&e, path);
+        format!("{error}; could not check for an .aux.xml sidecar. Choose another output name and retry")
+    })?;
+    if revision != pam::Revision::embedded_only() {
+        return Err(format!(
+            "{path}: an .aux.xml sidecar beside it would override the new file. Move it aside or choose another output name"
         ));
     }
     Ok(())

@@ -30,6 +30,7 @@ mod define_projection;
 mod field_time_zone;
 mod geojson_crs;
 mod geometry_calculator;
+mod georeference_old_sidecar;
 mod kml_duplicate_data;
 mod link_choice;
 mod map_system_places;
