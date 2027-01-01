@@ -1310,20 +1310,8 @@ pub(crate) fn georeference_ahead(s: &mut Session, p: &Value) -> Result<Option<su
                 warped.crs_used = rustgis_data::raster::crs::take_used();
                 warped.crs_converted = rustgis_data::raster::crs::take_approximated();
                 if let (Some(path), WarpOut::Raster(out)) = (&path, &warped.out) {
-                    let mut all_band_type = None;
-                    let written = if cog {
-                        super::raster::write_cog_staged(out, 0, path, super::raster::RESULT_BAND)
-                    } else {
-                        super::raster::plain_bytes(out, path, super::raster::plain_room()).and_then(|(bytes, kind)| {
-                            all_band_type = kind;
-                            super::raster::write_plain_staged(out, 0, kind.is_some(), path, super::raster::RESULT_BAND, Some(&bytes))
-                        })
-                    };
-                    match written {
-                        Ok((wrote, file)) => {
-                            let cog = wrote.answer.get("cog").cloned().unwrap_or(Value::Null);
-                            warped.written = Some(Staged { file, notes: wrote.notes, cog, all_band_type });
-                        }
+                    match stage_warp(out, path, cog) {
+                        Ok(file) => warped.written = Some(file),
                         Err(e) => done = Err(e),
                     }
                 }
@@ -1372,6 +1360,21 @@ fn refuse_fitted(s: &Session, p: &Value, layer: &str) -> Result<(), String> {
         ));
     }
     Ok(())
+}
+
+/// Writes a warp's file beside its place, on the thread it was made on: [`warp_to_fit`] puts it there.
+fn stage_warp(out: &Raster, path: &str, cog: bool) -> Result<Staged, String> {
+    use super::raster::{RESULT_BAND, plain_bytes, plain_room, write_cog_staged, write_plain_staged};
+    let mut all_band_type = None;
+    let (wrote, file) = if cog {
+        write_cog_staged(out, 0, path, RESULT_BAND)?
+    } else {
+        let (bytes, kind) = plain_bytes(out, path, plain_room())?;
+        all_band_type = kind;
+        write_plain_staged(out, 0, kind.is_some(), path, RESULT_BAND, Some(&bytes))?
+    };
+    let cog = wrote.answer.get("cog").cloned().unwrap_or(Value::Null);
+    Ok(Staged { file, notes: wrote.notes, cog, all_band_type })
 }
 
 /// `raster.georeference` with a transform: fits the control points and warps the raster onto a
@@ -1432,25 +1435,21 @@ fn warp_to_fit(s: &mut Session, p: &Value, layer: &str, r: &Arc<Raster>) -> CmdR
         // The plan makes no layer for a kept scan.
         (WarpOut::Layer(_), None) if keep => return Err("the warp was made for a layer; ask again".into()),
         (WarpOut::Raster(out), Some(path)) => {
-            // Again once warped: one can appear while the warp runs, here as on another thread.
-            #[cfg(not(target_arch = "wasm32"))]
-            super::exports::refuse_sidecar(std::path::Path::new(path), true)?;
-            let (details, all_band_type) = match written {
-                // A warp made ahead wrote its file beside its place: put there now, the source being the one it was made from.
-                // As the inline write does: the file renamed into place, with what its writer said joined to a failure.
-                Some(Staged { file, notes, cog, all_band_type }) => {
-                    let said: Vec<String> = notes.texts().map(str::to_string).collect();
-                    file.commit().map_err(|e| {
-                        let error = super::exports::io_error(&e, path);
-                        if said.is_empty() { error } else { format!("{error} ({})", said.join("; ")) }
-                    })?;
-                    for note in notes {
-                        s.say_written(note);
-                    }
-                    (cog, all_band_type)
-                }
-                None => super::raster::write_and_report(s, &out, path, cog)?,
+            // A warp made ahead wrote its file beside its place, the source being the one it was made from; one made here
+            // writes it now. Either is put in place the same way, with what its writer said joined to a failure.
+            let Staged { file, notes, cog: details, all_band_type } = match written {
+                Some(staged) => staged,
+                None => stage_warp(&out, path, cog)?,
             };
+            let said: Vec<String> = notes.texts().map(str::to_string).collect();
+            let with_said = |error: String| if said.is_empty() { error } else { format!("{error} ({})", said.join("; ")) };
+            // Again now that it is written: a sidecar can appear while the warp runs.
+            #[cfg(not(target_arch = "wasm32"))]
+            super::exports::refuse_sidecar(file.destination(), true).map_err(with_said)?;
+            file.commit().map_err(|e| with_said(super::exports::io_error(&e, path)))?;
+            for note in notes {
+                s.say_written(note);
+            }
             info["cog"] = details;
             if all_band_type == Some(raster::PixelType::Float32) && out.data_type != "Float32" {
                 report_float_warp(s, path, &out);

@@ -911,10 +911,12 @@ pub(crate) fn not_own_source(s: &Session, path: Option<&str>) -> Result<(), Stri
 /// [`refuse_sidecar`] looks again as the file lands. The browser writes no file there.
 pub(crate) fn no_old_sidecar(path: Option<&str>) -> Result<(), String> {
     #[cfg(not(target_arch = "wasm32"))]
-    if let Some(path) = path.map(std::path::Path::new) {
-        refuse_sidecar(path, false)?;
-        // A link's file is the one written over, and may have a sidecar of its own.
-        if let Ok(target) = std::fs::canonicalize(path) {
+    if let Some(path) = path {
+        let file = std::path::Path::new(path);
+        refuse_sidecar(file, false)?;
+        // A link's file is the one written over, there yet or not, and may have a sidecar of its own.
+        let target = rustgis_data::io::link_target(file).map_err(|e| io_error(&e, path))?;
+        if target != file {
             refuse_sidecar(&target, false)?;
         }
     }

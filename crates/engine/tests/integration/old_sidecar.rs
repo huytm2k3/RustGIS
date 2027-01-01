@@ -66,14 +66,21 @@ fn a_raster_is_not_written_to_a_path_with_an_old_sidecar() {
 fn a_raster_is_not_written_through_a_link_to_a_file_with_an_old_sidecar() {
     let dir = crate::common::credit_fixture::Dir::new("old-sidecar-link");
     let (file, link) = (dir.0.join("file.tif"), dir.0.join("link.tif"));
-    std::fs::write(&file, b"before").unwrap();
     std::fs::write(dir.0.join("file.tif.aux.xml"), TRANSFORM).unwrap();
     std::os::unix::fs::symlink(&file, &link).unwrap();
     let mut s = session(&dir.0);
     for (command, mut asked) in commands() {
         asked["path"] = json!(link);
-        let error = s.run(command, &asked).unwrap_err().to_string();
-        assert!(error.contains("file.tif: an .aux.xml sidecar beside it"), "{command}: {error}");
-        assert_eq!(std::fs::read(&file).unwrap(), b"before", "{command}");
+        // The link's file there, and gone: a write would make it again.
+        for there in [true, false] {
+            if there {
+                std::fs::write(&file, b"before").unwrap();
+            } else {
+                std::fs::remove_file(&file).unwrap();
+            }
+            let error = s.run(command, &asked).unwrap_err().to_string();
+            assert!(error.contains("file.tif: an .aux.xml sidecar beside it"), "{command}, {there}: {error}");
+            assert_eq!(std::fs::read(&file).ok(), there.then(|| b"before".to_vec()), "{command}");
+        }
     }
 }
