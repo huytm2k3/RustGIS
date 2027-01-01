@@ -31,7 +31,6 @@ mod define_projection;
 mod field_time_zone;
 mod geojson_crs;
 mod geometry_calculator;
-mod georeference_old_sidecar;
 mod kml_duplicate_data;
 mod link_choice;
 mod map_system_places;
@@ -41,6 +40,7 @@ mod measurement_units;
 mod move_shared_vertex;
 mod never_silent_reading;
 mod never_silent_roundtrip;
+mod old_sidecar;
 #[cfg(not(target_arch = "wasm32"))]
 mod package_by_address;
 #[cfg(not(target_arch = "wasm32"))]

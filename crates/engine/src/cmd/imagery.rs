@@ -1215,6 +1215,7 @@ fn warp_plan(
     // What the session reads is never what is written: the layer's own file (the warp reads it, and a fit made again would read
     // the warp), another layer's or table's source, the open project. Said before anything is warped, ahead and here alike.
     super::exports::not_own_source(s, path.as_deref())?;
+    super::exports::no_old_sidecar(path.as_deref())?;
     Ok((plan, path, new_layer, notes))
 }
 
@@ -1252,11 +1253,6 @@ fn warp_plan_of(p: &Value, r: &Arc<Raster>) -> Result<(WarpPlan, Option<String>,
         None | Some(Value::Null) => None,
         Some(v) => Some(v.as_str().filter(|t| is_tif(t)).ok_or("path is a *.tif or *.tiff file")?.to_string()),
     };
-    // Looked at here, before the warp and again as it lands, which is before the file is put in place.
-    #[cfg(not(target_arch = "wasm32"))]
-    if let Some(path) = &path {
-        refuse_old_sidecar(path)?;
-    }
     // A cloud-optimised file unless `cog` says a plain one; it is the file's, so it needs a path.
     let cog = cog_of(p)?;
     if path.is_none() && p.get("cog").is_some_and(|v| !v.is_null()) {
@@ -1378,23 +1374,6 @@ fn refuse_fitted(s: &Session, p: &Value, layer: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// Refuses to write a GeoTIFF where an `.aux.xml` sidecar is already: it would override what is written
-/// when the file is opened again, as `raster.project` refuses it.
-#[cfg(not(target_arch = "wasm32"))]
-fn refuse_old_sidecar(path: &str) -> Result<(), String> {
-    use rustgis_data::raster::pam;
-    let revision = pam::Revision::of(std::path::Path::new(path)).map_err(|e| {
-        let error = super::exports::io_error(&e, path);
-        format!("{error}; could not check for an .aux.xml sidecar. Choose another output name and retry")
-    })?;
-    if revision != pam::Revision::embedded_only() {
-        return Err(format!(
-            "{path}: an .aux.xml sidecar beside it would override the new file. Move it aside or choose another output name"
-        ));
-    }
-    Ok(())
-}
-
 /// `raster.georeference` with a transform: fits the control points and warps the raster onto a
 /// north-up grid in the output coordinate system (see `rustgis_analysis::warp`). The warp is the
 /// work that grows with the raster: the desktop app makes it ahead on a thread ([`georeference_ahead`]),
@@ -1453,6 +1432,9 @@ fn warp_to_fit(s: &mut Session, p: &Value, layer: &str, r: &Arc<Raster>) -> CmdR
         // The plan makes no layer for a kept scan.
         (WarpOut::Layer(_), None) if keep => return Err("the warp was made for a layer; ask again".into()),
         (WarpOut::Raster(out), Some(path)) => {
+            // Again once warped: one can appear while the warp runs, here as on another thread.
+            #[cfg(not(target_arch = "wasm32"))]
+            super::exports::refuse_sidecar(std::path::Path::new(path), true)?;
             let (details, all_band_type) = match written {
                 // A warp made ahead wrote its file beside its place: put there now, the source being the one it was made from.
                 // As the inline write does: the file renamed into place, with what its writer said joined to a failure.
@@ -1523,6 +1505,7 @@ pub(crate) fn project_work(s: &Session, p: &Value) -> Result<super::workflows::W
     // Before the grid, which has notices to give.
     let path = tif_path(p)?;
     super::exports::not_own_source(s, path.as_deref())?;
+    super::exports::no_old_sidecar(path.as_deref())?;
     let out_name = name(p, format!("{} projected", r.name))?;
     let (spec, notes) = grid_spec(s, p, r.crs)?;
     #[cfg(not(target_arch = "wasm32"))]
@@ -1729,6 +1712,7 @@ pub(crate) fn rasterize_work(s: &Session, p: &Value) -> Result<super::workflows:
     };
     let path = tif_path(p)?;
     super::exports::not_own_source(s, path.as_deref())?;
+    super::exports::no_old_sidecar(path.as_deref())?;
     let out_name = name(p, format!("{ln} raster"))?;
     let selection = l.selection.clone();
     let query = l.definition_query.clone();
@@ -4597,6 +4581,7 @@ pub(crate) fn mosaic_rasters_work(s: &Session, p: &Value) -> Result<super::workf
     let given = name(p, String::new())?;
     let path = ps(p, "path").map(str::trim).filter(|p| !p.is_empty()).map(str::to_string);
     super::exports::not_own_source(s, path.as_deref())?;
+    super::exports::no_old_sidecar(path.as_deref())?;
     let overlap = mosaic_operator(p)?;
     let mut tiles = Tiles { max: raster::max_samples() as i64, overlap, rs: Vec::new(), places: Vec::new(), from: (0, 0), to: (0, 0) };
     // What the work takes, from the first file on, up to an input that is neither a file nor a
